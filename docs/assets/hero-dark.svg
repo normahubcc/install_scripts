@@ -1,33 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" width="960" height="220" role="img" aria-label="NormaHub install_scripts banner">
-  <rect width="960" height="220" rx="12" fill="#0a0a0a"/>
-  <rect x="0.5" y="0.5" width="959" height="219" rx="11.5" fill="none" stroke="#27272a"/>
-  <line x1="28" y1="22" x2="932" y2="22" stroke="#18181b" stroke-width="1"/>
-  <rect x="28" y="42" width="44" height="44" rx="10" fill="#141418" stroke="#7B48E8" stroke-width="1.5"/>
-  <path d="M40 73V55L52 73V55" fill="none" stroke="#fafafa" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M56 61L61 65L56 69" fill="none" stroke="#b07ce8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="86" y="61" fill="#fafafa" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="22" font-weight="600" letter-spacing="-0.02em">NormaHub<tspan fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="16" font-weight="400" dx="12">/ install_scripts</tspan></text>
-  <text x="86" y="84" fill="#a1a1aa" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">Gateway provisioning &amp; diagnostics for 7 AI tools</text>
-  <rect x="28" y="108" width="136" height="24" rx="5" fill="#14141a" stroke="#27272a"/>
-  <text x="96" y="124" text-anchor="middle" fill="#d4d4d8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">POSIX sh + PS 5.1</text>
-  <rect x="172" y="108" width="102" height="24" rx="5" fill="#14141a" stroke="#27272a"/>
-  <text x="223" y="124" text-anchor="middle" fill="#d4d4d8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">SHA256SUMS</text>
-  <rect x="282" y="108" width="132" height="24" rx="5" fill="#14141a" stroke="#27272a"/>
-  <text x="348" y="124" text-anchor="middle" fill="#c4b5fd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">env-ref by default</text>
-  <text x="28" y="166" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">CLI: Claude Code · Codex CLI · OpenCode</text>
-  <text x="28" y="186" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">IDE: Continue · Roo Code · Cline · Cursor</text>
-  <rect x="536" y="38" width="396" height="156" rx="8" fill="#111115" stroke="#27272a"/>
-  <line x1="536" y1="64" x2="932" y2="64" stroke="#27272a"/>
-  <circle cx="554" cy="51" r="4" fill="#3f3f46"/>
-  <circle cx="568" cy="51" r="4" fill="#3f3f46"/>
-  <circle cx="582" cy="51" r="4" fill="#3f3f46"/>
-  <text x="916" y="55" text-anchor="end" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">api.normahub.cc</text>
-  <text x="554" y="88" fill="#a78bfa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">$ ./install.sh --tool everything</text>
-  <text x="554" y="114" fill="#22c55e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">configured</text>
-  <text x="634" y="114" fill="#e4e4e7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">claude · codex · opencode</text>
-  <text x="554" y="135" fill="#22c55e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">configured</text>
-  <text x="634" y="135" fill="#e4e4e7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">continue · roo · cline · cursor</text>
-  <text x="554" y="156" fill="#a1a1aa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">mode 0600</text>
-  <text x="634" y="156" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">backups + --uninstall + --restore</text>
-  <text x="554" y="177" fill="#22c55e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">doctor</text>
-  <text x="634" y="177" fill="#a1a1aa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">HTTP 200 · TLS OK · 0 errors</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 132" width="960" height="132" role="img" aria-label="NormaHub install_scripts — Установщики и диагностика для 7 AI-инструментов">
+  <defs>
+    <linearGradient id="accentBarDark" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#7537FB"/>
+      <stop offset="52%" stop-color="#B634CD"/>
+      <stop offset="100%" stop-color="#E92B9F"/>
+    </linearGradient>
+    <radialGradient id="glowDark" cx="84%" cy="10%" r="48%">
+      <stop offset="0%" stop-color="#7B48E8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#7B48E8" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="gridDark" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#FFFFFF" stroke-opacity="0.025" stroke-width="1"/>
+    </pattern>
+    <clipPath id="cardClipDark">
+      <rect x="0.5" y="0.5" width="959" height="131" rx="12"/>
+    </clipPath>
+    <linearGradient id="logoGrad" x1="7" y1="7" x2="57" y2="57" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7537FB"/>
+      <stop offset="52%" stop-color="#B634CD"/>
+      <stop offset="100%" stop-color="#E92B9F"/>
+    </linearGradient>
+    <linearGradient id="promptGrad" x1="17" y1="34" x2="34" y2="47" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7F34F5"/>
+      <stop offset="100%" stop-color="#B234D1"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#cardClipDark)">
+    <rect x="0.5" y="0.5" width="959" height="131" rx="12" fill="#09090B"/>
+    <rect x="0.5" y="0.5" width="959" height="131" fill="url(#gridDark)"/>
+    <rect x="0.5" y="0.5" width="959" height="131" fill="url(#glowDark)"/>
+    <rect x="0" y="0" width="960" height="2.5" fill="url(#accentBarDark)"/>
+  </g>
+  <rect x="0.5" y="0.5" width="959" height="131" rx="12" fill="none" stroke="#22222A" stroke-width="1"/>
+
+  <svg x="36" y="42" width="48" height="48" viewBox="5 5 54 54" fill="none">
+    <path d="M10.5 10.5 H20.2 L53.5 43.8 V56.9 H45.0 L39.8 53.0 H10.5 Z" fill="#130C22"/>
+    <path fill-rule="evenodd" fill="url(#logoGrad)" d="M12.2 7H22.8L51.6 35.8V13.8C51.6 13 51 12.4 50.2 12.4H41.6C41.1 12.4 40.8 12 40.8 11.5V7.9C40.8 7.4 41.1 7 41.6 7H51.8C54.7 7 57 9.3 57 12.2V56.2C57 56.6 56.6 57 56.2 57H52.4C52 57 51.6 56.6 51.6 56.2V44L21 13.4C20.4 12.8 19.8 12.4 19 12.4H13.8C13 12.4 12.4 13 12.4 13.8V50.2C12.4 51 13 51.6 13.8 51.6H41.2L46.6 57H12.2C9.3 57 7 54.7 7 51.8V12.2C7 9.3 9.3 7 12.2 7Z"/>
+    <path d="M18 34L23.4 39.4L18 44.8" stroke="url(#promptGrad)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M26 46.2H33.4" stroke="url(#promptGrad)" stroke-width="3.5" stroke-linecap="round"/>
+  </svg>
+
+  <text x="104" y="60" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="25" letter-spacing="-0.4">
+    <tspan fill="#A1A1AA" font-weight="500">NormaHub</tspan>
+    <tspan fill="#52525B" font-weight="400"> / </tspan>
+    <tspan fill="#F4F4F5" font-weight="700">install_scripts</tspan>
+  </text>
+  <text x="104" y="88" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" fill="#A1A1AA">Установщики и диагностика для 7 AI-инструментов</text>
+
+  <text x="924" y="60" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13" fill="#C4B5FD">./install.sh --tool everything</text>
+  <text x="924" y="86" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#71717A">POSIX sh · PowerShell 5.1 · SHA256SUMS</text>
 </svg>

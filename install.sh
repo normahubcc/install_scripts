@@ -233,48 +233,48 @@ main() {
     fi
     _nh_verb="update"
     case $ACTION in
-      uninstall) _nh_verb="remove NormaHub configuration from" ;;
+      uninstall) _nh_verb="remove NormaHub block from" ;;
       restore) _nh_verb="restore latest backup for" ;;
     esac
-    printf 'dry-run: action=%s tool=%s inline_key=%s\n' "$ACTION" "$_nh_dry_tools" "$INLINE_KEY"
+    printf 'dry-run: plan action=%s tool=%s inline_key=%s\n' "$ACTION" "$_nh_dry_tools" "$INLINE_KEY"
     case $_nh_dry_tools in
       claude|all|everything)
-        printf 'dry-run: would %s Claude Code settings in %s and %s\n' \
-          "$_nh_verb" "${claude_dir%/}/settings.json" "$claude_json"
+        printf 'dry-run:   %-10s %s -> %s, %s\n' \
+          "claude" "$_nh_verb" "${claude_dir%/}/settings.json" "$claude_json"
         if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
-          printf 'dry-run: Claude catalog: %s\n' "${claude_dir%/}/cache/gateway-models.json"
+          printf 'dry-run:   %-10s catalog -> %s\n' "claude" "${claude_dir%/}/cache/gateway-models.json"
         fi
         ;;
     esac
     case $_nh_dry_tools in
       codex|all|everything)
-        printf 'dry-run: would %s Codex config in %s and %s\n' \
-          "$_nh_verb" "${codex_dir%/}/config.toml" "${codex_dir%/}/normahub-models.json"
+        printf 'dry-run:   %-10s %s -> %s, %s\n' \
+          "codex" "$_nh_verb" "${codex_dir%/}/config.toml" "${codex_dir%/}/normahub-models.json"
         ;;
     esac
     case $_nh_dry_tools in
       opencode|all|everything)
-        printf 'dry-run: would %s OpenCode config in %s\n' "$_nh_verb" "$opencode_file"
+        printf 'dry-run:   %-10s %s -> %s\n' "opencode" "$_nh_verb" "$opencode_file"
         ;;
     esac
     case $_nh_dry_tools in
       continue|ide|everything)
-        printf 'dry-run: would %s Continue config in %s\n' "$_nh_verb" "${continue_dir%/}/config.yaml"
+        printf 'dry-run:   %-10s %s -> %s\n' "continue" "$_nh_verb" "${continue_dir%/}/config.yaml"
         ;;
     esac
     case $_nh_dry_tools in
       roo|ide|everything)
-        printf 'dry-run: would %s Roo Code profile in %s\n' "$_nh_verb" "${profiles_dir%/}/roo-code-settings.json"
+        printf 'dry-run:   %-10s %s -> %s\n' "roo" "$_nh_verb" "${profiles_dir%/}/roo-code-settings.json"
         ;;
     esac
     case $_nh_dry_tools in
       cline|ide|everything)
-        printf 'dry-run: would %s Cline profile in %s\n' "$_nh_verb" "${profiles_dir%/}/cline-openai-compatible.json"
+        printf 'dry-run:   %-10s %s -> %s\n' "cline" "$_nh_verb" "${profiles_dir%/}/cline-openai-compatible.json"
         ;;
     esac
     case $_nh_dry_tools in
       cursor|ide|everything)
-        printf 'dry-run: would %s Cursor reference manifest in %s\n' "$_nh_verb" "${profiles_dir%/}/cursor-normahub.json"
+        printf 'dry-run:   %-10s %s -> %s\n' "cursor" "$_nh_verb" "${profiles_dir%/}/cursor-normahub.json"
         ;;
     esac
     printf '%s\n' "dry-run: no network request made, no file written"

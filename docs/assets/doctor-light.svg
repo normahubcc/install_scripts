@@ -1,30 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 232" width="880" height="232" role="img" aria-label="NormaHub doctor diagnostic terminal output">
-  <rect width="880" height="232" rx="10" fill="#ffffff" stroke="#e4e4e7"/>
-  <line x1="1" y1="34" x2="879" y2="34" stroke="#e4e4e7"/>
-  <circle cx="20" cy="17" r="4.5" fill="#d4d4d8"/>
-  <circle cx="35" cy="17" r="4.5" fill="#d4d4d8"/>
-  <circle cx="50" cy="17" r="4.5" fill="#d4d4d8"/>
-  <text x="72" y="21" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">sh ./doctor.sh --api-key-stdin</text>
-  <text x="858" y="21" text-anchor="end" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">read-only</text>
-  <text x="24" y="58" fill="#09090b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">normahub / doctor</text>
-  <text x="174" y="58" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">api.normahub.cc · https://api.normahub.cc/v1</text>
-  <line x1="24" y1="68" x2="856" y2="68" stroke="#e4e4e7" stroke-dasharray="2 2"/>
-  <text x="24" y="90" fill="#18181b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">[1/5] DNS &amp; Proxy</text>
-  <text x="230" y="90" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">[OK]</text>
-  <text x="282" y="90" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Resolved api.normahub.cc (no captive portal)</text>
-  <text x="24" y="112" fill="#18181b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">[2/5] TLS &amp; /health</text>
-  <text x="230" y="112" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">[OK]</text>
-  <text x="282" y="112" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">HTTP 200 · TLS verify 0 · Total 0.14s</text>
-  <text x="24" y="134" fill="#18181b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">[3/5] Public Catalog</text>
-  <text x="230" y="134" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">[OK]</text>
-  <text x="282" y="134" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">HTTP 200 · 32 models loaded from /api/v1/public/models</text>
-  <text x="24" y="156" fill="#18181b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">[4/5] API Key Auth</text>
-  <text x="230" y="156" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">[OK]</text>
-  <text x="282" y="156" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">HTTP 200 · key passed via curl stdin config (not argv)</text>
-  <text x="24" y="178" fill="#18181b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">[5/5] Local Config Audit</text>
-  <text x="230" y="178" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">[OK]</text>
-  <text x="282" y="178" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Claude, Codex, OpenCode, Continue, Roo, Cline verified</text>
-  <line x1="24" y1="192" x2="856" y2="192" stroke="#e4e4e7"/>
-  <text x="24" y="213" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">PASS</text>
-  <text x="74" y="213" fill="#18181b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">0 warning(s) · Connection to NormaHub is healthy.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 272" width="960" height="272" role="img" aria-label="Пример вывода команды doctor.sh">
+  <defs>
+    <clipPath id="termClipLight">
+      <rect x="0.5" y="0.5" width="959" height="271" rx="10"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#termClipLight)">
+    <rect x="0.5" y="0.5" width="959" height="271" rx="10" fill="#FAFAFC"/>
+    <rect x="0.5" y="0.5" width="959" height="40" fill="#F3F3F7"/>
+  </g>
+  <rect x="0.5" y="0.5" width="959" height="271" rx="10" fill="none" stroke="#E4E4EA" stroke-width="1"/>
+  <line x1="1" y1="41" x2="959" y2="41" stroke="#E4E4EA" stroke-width="1"/>
+
+  <text x="28" y="25" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#6D28D9">$</text>
+  <text x="44" y="25" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#18181B">sh ./doctor.sh --api-key-stdin</text>
+  <text x="932" y="25" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#71717A">read-only · exit 0</text>
+
+  <text x="28" y="68" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#09090B">normahub / doctor</text>
+  <text x="190" y="68" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12" fill="#71717A">api.normahub.cc · https://api.normahub.cc/v1</text>
+  <line x1="28" y1="81" x2="932" y2="81" stroke="#E4E4EA" stroke-width="1" stroke-dasharray="3 3"/>
+
+  <text x="28" y="108" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#27272A">[1/5] DNS &amp; Proxy</text>
+  <text x="240" y="108" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#15803D">[OK]</text>
+  <text x="296" y="108" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#52525B">Resolved api.normahub.cc (no captive portal)</text>
+
+  <text x="28" y="134" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#27272A">[2/5] TLS &amp; /health</text>
+  <text x="240" y="134" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#15803D">[OK]</text>
+  <text x="296" y="134" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#52525B">HTTP 200 · TLS verify 0 · Total 0.14s</text>
+
+  <text x="28" y="160" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#27272A">[3/5] Public Catalog</text>
+  <text x="240" y="160" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#15803D">[OK]</text>
+  <text x="296" y="160" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#52525B">HTTP 200 · 30 models loaded from /api/v1/public/models</text>
+
+  <text x="28" y="186" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#27272A">[4/5] API Key Auth</text>
+  <text x="240" y="186" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#15803D">[OK]</text>
+  <text x="296" y="186" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#52525B">HTTP 200 · key passed via curl stdin config (not argv)</text>
+
+  <text x="28" y="212" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#27272A">[5/5] Local Config Audit</text>
+  <text x="240" y="212" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#15803D">[OK]</text>
+  <text x="296" y="212" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#52525B">Claude, Codex, OpenCode, Continue, Roo, Cline verified</text>
+
+  <line x1="28" y1="229" x2="932" y2="229" stroke="#E4E4EA" stroke-width="1"/>
+  <text x="28" y="253" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#15803D">PASS</text>
+  <text x="76" y="253" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#18181B">0 warning(s) · Connection to NormaHub is healthy.</text>
 </svg>

@@ -1,5 +1,3 @@
-# NormaHub Setup Scripts
-
 <picture>
   <source
     media="(prefers-color-scheme: dark)"
@@ -9,10 +7,11 @@
     media="(prefers-color-scheme: light)"
     srcset="docs/assets/hero-light.svg"
   >
-  <img alt="NormaHub Setup Scripts" src="docs/assets/hero-dark.svg">
+  <img alt="NormaHub install_scripts" src="docs/assets/hero-light.svg">
 </picture>
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg?style=flat-square)](LICENSE)
+[![Shell](https://img.shields.io/badge/shell-POSIX_sh_%2B_PS_5.1-7B48E8.svg?style=flat-square)](#быстрый-старт)
 [![Docs](https://img.shields.io/badge/docs-normahub.cc%2Fdocs-7B48E8.svg?style=flat-square)](https://normahub.cc/docs)
 
 Автономные POSIX `sh` и PowerShell-установщики для подключения AI-ассистентов
@@ -34,9 +33,9 @@
 Групповые цели: `all` (CLI-тройка: `claude`, `codex`, `opencode`), `ide` (`continue`,
 `roo`, `cline`, `cursor`), `everything` (все `7` клиентов).
 
-> [!TIP] Используете VS Code?
-> Для нативного подключения в Copilot Chat и Agent Mode без ручной правки JSON
-> поставьте официальное расширение
+> [!TIP]
+> **Используете VS Code?** Для нативного подключения в Copilot Chat и Agent Mode
+> без ручной правки JSON поставьте официальное расширение
 > [normahub-vscode-extension](https://github.com/normahubcc/normahub-vscode-extension).
 
 ---
@@ -96,7 +95,7 @@ sha256sum -c SHA256SUMS
     media="(prefers-color-scheme: light)"
     srcset="docs/assets/doctor-light.svg"
   >
-  <img alt="NormaHub Doctor output" src="docs/assets/doctor-dark.svg">
+  <img alt="NormaHub Doctor output" src="docs/assets/doctor-light.svg">
 </picture>
 
 Проверяет прокси, DNS, TLS/SSL, `/health`, каталог `/api/v1/public/models`,
@@ -125,7 +124,8 @@ check_normahub.bat               # Windows (-Json / -Help)
 - `--uninstall` / `--restore` — удаление блоков NormaHub с автоматическим
   бэкапом и откатом последней сохранённой версии.
 
-> [!NOTE] Правило слэша `/v1` и безопасность среды
+> [!NOTE]
+> **Правило слэша `/v1` и безопасность среды**
 >
 > - **Claude Code** и `normahub-anthropic` в **OpenCode** используют
 >   `https://api.normahub.cc` (**без** `/v1`).
