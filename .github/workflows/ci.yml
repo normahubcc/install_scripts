@@ -1,4 +1,4 @@
-name: Shell CI
+name: Cross-Platform CI
 
 on:
   push:
@@ -9,30 +9,91 @@ permissions:
   contents: read
 
 jobs:
-  shell:
-    name: Shell scripts and safety tests
-    runs-on: ubuntu-latest
+  unix:
+    name: Unix (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install shellcheck
+      - name: Install Unix test dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends shellcheck
-          shellcheck --version
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends shellcheck busybox python3-pip
+            python3 -m pip install --break-system-packages ruff || pip install ruff
+          else
+            brew install shellcheck ruff
+          fi
 
-      - name: Syntax check (bash -n and sh -n)
+      - name: Verify generated scripts and SHA256SUMS have no drift
         run: |
-          set -eu
-          for file in *.sh tests/run.sh tests/bin/curl; do
-            echo "checking $file"
-            bash -n "$file"
-            sh -n "$file"
-          done
+          python3 scripts/build.py --check
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum -c SHA256SUMS
+          else
+            shasum -a 256 -c SHA256SUMS
+          fi
 
-      - name: ShellCheck
-        run: shellcheck --severity=style -s sh *.sh tests/run.sh tests/bin/curl
+      - name: Lint Python with ruff
+        run: ruff check src/unix/configure.py scripts/build.py tests/test_configure.py
 
-      - name: Offline safety tests
-        run: sh tests/run.sh
+      - name: Run Python unit tests
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+
+      - name: ShellCheck POSIX compliance
+        run: |
+          shellcheck --severity=style -s sh \
+            src/unix/common.sh src/unix/doctor.sh \
+            install.sh install_claude.sh install_codex.sh install_opencode.sh \
+            doctor.sh check_normahub.sh tests/run.sh tests/bin/curl
+
+      - name: Run shell test suite under sh and bash
+        run: |
+          sh tests/run.sh
+          bash tests/run.sh
+
+      - name: Run shell test suite under BusyBox ash
+        if: runner.os == 'Linux'
+        run: busybox sh tests/run.sh
+
+  windows:
+    name: Windows PowerShell & Batch
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify PowerShell syntax and PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+          foreach ($f in @('install.ps1', 'doctor.ps1')) {
+              $errors = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors)
+              if ($errors.Count -gt 0) {
+                  throw "Parse errors in ${f}: $($errors | Out-String)"
+              }
+              $findings = Invoke-ScriptAnalyzer -Path $f -Severity Error
+              if ($findings.Count -gt 0) {
+                  $findings | Format-Table -AutoSize
+                  throw "PSScriptAnalyzer reported errors in $f"
+              }
+          }
+
+      - name: Verify Windows dry-run, help, and Python unit checks
+        shell: cmd
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Help
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1 -DryRun -Tool all
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File doctor.ps1 -Help
+          call install_claude.bat -Help
+          call install_codex.bat -Help
+          call install_opencode.bat -Help
+          call check_normahub.bat -Help
+          python -m unittest discover -s tests -p "test_*.py" -v

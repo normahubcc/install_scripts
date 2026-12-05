@@ -1,9 +1,98 @@
 {
   "models": [
-    {"id": "gpt-5.1", "context_window": 400000, "pricing": {"image_price": 0}},
-    {"id": "claude-opus-4-6", "endpoints": ["chat"], "context_window": 200000},
-    {"id": "claude-sonnet-4-6"},
-    {"id": "claude-image-1", "endpoints": ["images"]},
-    {"id": "qwen3-coder", "pricing": {"image_price": "0.01"}}
+    {
+      "id": "gpt-6-astra",
+      "display_name": "GPT 6 Astra",
+      "endpoints": ["/v1/responses", "/v1/chat/completions", "/v1/completions"],
+      "capabilities": {"vision": false},
+      "context_window": 512000,
+      "max_output_tokens": 65536,
+      "pricing": {"input_price_per_million": "0.3500000000", "image_price": "0E-10", "is_featured": true}
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "display_name": "GPT 6.2 Sol",
+      "endpoints": ["/v1/responses", "/v1/chat/completions", "/v1/completions"],
+      "capabilities": {"vision": false},
+      "context_window": 512000,
+      "max_output_tokens": 128000,
+      "pricing": {"input_price_per_million": "0.9000000000", "image_price": "0E-10", "is_featured": false}
+    },
+    {
+      "id": "deepseek-v4.1-flash-1017",
+      "display_name": "DeepSeek v4.1 Flash",
+      "endpoints": ["/v1/responses", "/v1/chat/completions"],
+      "capabilities": {"vision": true},
+      "context_window": 1000000,
+      "max_output_tokens": 32768,
+      "pricing": {"input_price_per_million": "0.0400000000", "image_price": "0"}
+    },
+    {
+      "id": "gemini-4-carbon",
+      "display_name": "Gemini 4 Carbon",
+      "provider_display_name": null,
+      "endpoints": ["/v1/chat/completions"],
+      "capabilities": {"vision": false},
+      "context_window": 353000,
+      "max_output_tokens": 65536,
+      "pricing": {"image_price": "0E-10"}
+    },
+    {
+      "id": "claude-opus-5-5",
+      "display_name": "Claude Opus 5.5",
+      "endpoints": ["/v1/messages"],
+      "capabilities": {"vision": false},
+      "context_window": 1000000,
+      "max_output_tokens": 128000,
+      "pricing": {"image_price": "0E-10"}
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "display_name": "Claude Sonnet 5.5",
+      "endpoints": ["/v1/responses", "/v1/chat/completions", "/v1/messages"],
+      "capabilities": {"vision": false},
+      "context_window": 1000000,
+      "max_output_tokens": 128000,
+      "pricing": {"image_price": "0E-10"}
+    },
+    {
+      "id": "claude-fable-5",
+      "display_name": "Claude Fable 5",
+      "endpoints": ["/v1/responses", "/v1/chat/completions", "/v1/messages"],
+      "capabilities": {"vision": false},
+      "context_window": 1000000,
+      "max_output_tokens": 65536,
+      "pricing": {"image_price": "0E-10"}
+    },
+    {
+      "id": "claude-fable-5-2",
+      "display_name": "Claude Fable 5.2",
+      "endpoints": ["/v1/responses", "/v1/chat/completions", "/v1/completions"],
+      "capabilities": {"vision": false},
+      "context_window": 353000,
+      "max_output_tokens": 100000,
+      "pricing": {"image_price": "0E-10"}
+    },
+    {
+      "id": "gpt-image-2",
+      "display_name": "GPT Image 2",
+      "endpoints": ["/v1/chat/completions", "/v1/images/generations"],
+      "capabilities": {"vision": false},
+      "pricing": {"image_price": "0.04"}
+    },
+    {
+      "id": "grok-imagine-image",
+      "display_name": "Grok Imagine Image",
+      "endpoints": ["/v1/chat/completions", "/v1/images/generations", "/v1/video"],
+      "capabilities": {"vision": false},
+      "pricing": {"image_price": "0.03"}
+    },
+    {
+      "id": "grok-imagine-video",
+      "display_name": "Grok Imagine Video",
+      "endpoints": ["/v1/chat/completions", "/v1/videos"],
+      "capabilities": {"vision": false},
+      "pricing": {"video_price_720p_per_sec": "0.05"}
+    }
   ]
 }

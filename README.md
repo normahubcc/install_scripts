@@ -1,241 +1,182 @@
-<p align="center">
-  <a href="https://normahub.cc">
-    <img src="https://raw.githubusercontent.com/normahubcc/.github/main/docs/images/logo.png" alt="NormaHub" width="120" />
-  </a>
-</p>
-
 # NormaHub Setup Scripts
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Linux_|_macOS_|_Windows-blue.svg?style=flat-square)](#требования)
-[![NormaHub API](https://img.shields.io/badge/API-normahub.cc-6366f1.svg?style=flat-square)](https://normahub.cc)
+[![Docs](https://img.shields.io/badge/docs-normahub.cc%2Fdocs-6366f1.svg?style=flat-square)](https://normahub.cc/docs)
 
-Скрипты быстрой настройки подключения AI-инструментов (Claude Code, Codex, OpenCode) к [NormaHub API](https://normahub.cc).
+Официальные автономные установщики и диагностика для подключения
+**Claude Code**, **OpenAI Codex CLI** и **OpenCode** к шлюзу
+[NormaHub](https://normahub.cc) (`https://api.normahub.cc`).
+
+- Полная документация API: [normahub.cc/docs](https://normahub.cc/docs)
+- Политика безопасности и проверка `SHA256SUMS`:
+  [SECURITY.md](SECURITY.md)
+
+---
 
 ## Быстрый старт
 
-Нужен API-ключ NormaHub. Получить его можно в [личном кабинете](https://normahub.cc).
+Получите API-ключ в [личном кабинете NormaHub](https://normahub.cc/dashboard).
 
-### Linux/macOS
+### Linux / macOS (через `curl | sh` или локально)
 
 ```bash
-# Claude Code: только модели Claude
-chmod +x install_claude.sh && ./install_claude.sh
+BASE="https://raw.githubusercontent.com/normahubcc/install_scripts/master"
 
-# Codex: GPT, DeepSeek, Qwen и другие модели, кроме Claude
-chmod +x install_codex.sh && ./install_codex.sh
+# Единый мастер (интерактивно выберет инструмент и считает ключ через /dev/tty)
+curl -fsSL "$BASE/install.sh" | sh
 
-# OpenCode: все доступные модели
-chmod +x install_opencode.sh && ./install_opencode.sh
+# Или для конкретного инструмента:
+curl -fsSL "$BASE/install_claude.sh" | sh
+curl -fsSL "$BASE/install_codex.sh" | sh
+curl -fsSL "$BASE/install_opencode.sh" | sh
 ```
 
-### Windows
+Рекомендуемый способ с проверкой `SHA256SUMS`:
+
+```bash
+git clone https://github.com/normahubcc/install_scripts.git
+cd install_scripts
+sha256sum -c SHA256SUMS
+./install.sh --dry-run
+./install.sh
+```
+
+### Windows (PowerShell 5.1+ / pwsh 7+)
+
+```powershell
+# Нативный скрипт напрямую
+.\install.ps1 -Tool all
+.\install.ps1 -Tool claude
+```
 
 ```cmd
-REM Claude Code: только модели Claude
+REM Или через .bat-обёртки (вызывают install.ps1 -File без Invoke-Expression)
 install_claude.bat
-
-REM Codex: GPT, DeepSeek, Qwen и другие модели, кроме Claude
 install_codex.bat
-
-REM OpenCode: все доступные модели
 install_opencode.bat
 ```
 
-Каждый скрипт запросит API-ключ скрытым вводом. После завершения перезапустите соответствующий AI-инструмент.
+---
 
-Ключ можно передать без интерактива через переменную окружения, а сначала — посмотреть, что скрипт собирается изменить:
+## Флаги и сценарии использования
+
+Все Unix-установщики (`install.sh`, `install_claude.sh`, `install_codex.sh`,
+`install_opencode.sh`) и `install.ps1` поддерживают единый набор флагов:
+
+- `--dry-run` (`-DryRun`) — показать пути и план изменений без сети и записи.
+- `--model <id>` (`-Model <id>`) — зафиксировать конкретную модель (для одного
+  инструмента).
+- `--inline-key` (`-InlineKey`) — записать ключ прямо в конфиг Codex / OpenCode
+  (права `0600`) вместо ссылки на `NORMAHUB_API_KEY`.
+- `--sync-models` (`-SyncModels`) — обновить каталоги и устаревшие дефолтные
+  модели без повторного ввода ключа.
+- `--skip-verify` (`-SkipVerify`) — пропустить онлайн-проверку ключа через
+  `GET /v1/models`.
+- `--api-key-file <path>` (`-ApiKeyFile <path>`) — прочитать ключ из файла без
+  сохранения в истории команд и без утечки в `ps`.
+- `--api-key-stdin` — строго читать ключ из `stdin` (для CI/CD на Linux/macOS).
+- `--uninstall` (`-Uninstall`) — аккуратно убрать секции NormaHub из конфигов.
+- `--restore` (`-Restore`) — откатить последний сохранённый бэкап.
+
+> [!NOTE] История оболочки (`bash` / `zsh`)
+> Команда вида `NORMAHUB_API_KEY=секрет ./install.sh` **сохраняется** в
+> истории команд оболочки. Для безопасной автоматизации используйте
+> `read -rs NORMAHUB_API_KEY` + `export NORMAHUB_API_KEY`, интерактивный ввод
+> без эха или `--api-key-file`.
+
+---
+
+## Диагностика (`doctor.sh` / `check_normahub.sh` / `doctor.ps1`)
+
+Проверяет прокси, DNS, TCP/TLS (`ssl_verify_result`), `/health`, живой каталог
+`/api/v1/public/models`, авторизацию ключа (`401`/`402`/`403`/`429`/`5xx`) и
+типовые ошибки локальных конфигов (например, лишний `/v1` в Anthropic URL).
 
 ```bash
-# ничего не пишет, не ходит в сеть и не требует ключа
-./install_claude.sh --dry-run
-
-NORMAHUB_API_KEY=ваш-ключ ./install_claude.sh
+./doctor.sh                      # или ./check_normahub.sh
+./doctor.sh --json               # отчёт без секретов для диагностики
+check_normahub.bat               # Windows (поддерживает -Json и -Help)
 ```
 
-`--help` печатает справку. Неизвестные аргументы отклоняются с кодом возврата 2 и ничего не меняют.
+---
 
-### Диагностика сети и шлюза NormaHub
+## Что именно настраивается
 
-Перед настройкой или при проверке качества сетевого соединения запустите экспресс-диагностику (DNS-резолвинг, TCP-коннект, TLS handshake, доступность API и проверка баланса):
+### Claude Code
 
-```bash
-# Linux / macOS
-chmod +x check_normahub.sh && ./check_normahub.sh
+- Файлы: `~/.claude/settings.json` (`CLAUDE_CONFIG_DIR`),
+  `~/.claude/cache/gateway-models.json` и `~/.claude.json`
+  (`"hasCompletedOnboarding": true`).
+- `ANTHROPIC_BASE_URL` задаётся **без** `/v1` (`https://api.normahub.cc`).
+- Автоматически выбираются актуальные флагманы из живого каталога с `/v1/messages`
+  для `model`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`
+  и `ANTHROPIC_DEFAULT_HAIKU_MODEL` (устаревшая `ANTHROPIC_DEFAULT_FABLE_MODEL`
+  очищается).
 
-# ключ для проверки авторизации и баланса — через переменную окружения
-NORMAHUB_API_KEY=ваш-ключ ./check_normahub.sh
+### OpenAI Codex CLI
 
-# Windows (Command Prompt / PowerShell)
-check_normahub.bat [ВАШ_API_КЛЮЧ]
-```
+- Файлы: `~/.codex/config.toml` и `~/.codex/normahub-models.json`
+  (`CODEX_HOME`).
+- Включаются только не-Claude текстовые модели с поддержкой `/v1/responses`;
+  `input_modalities` заполняется строго по `capabilities.vision`.
+- По умолчанию пишется `env_key = "NORMAHUB_API_KEY"` (с `--inline-key` —
+  `experimental_bearer_token` с правами `0600`).
+- Секции `# BEGIN NORMAHUB CODEX ...` обновляются атомарно и валидируются
+  перед записью (включая pure-Python TOML-проверку при Python ниже `3.11`).
 
-Передать ключ аргументом (`./check_normahub.sh ВАШ_КЛЮЧ`) по-прежнему можно, но скрипт
-предупредит: аргументы видны в списке процессов и в истории команд оболочки. Для самой
-проверки ключ отправляется в `curl` через stdin и в списке процессов не появляется.
+### OpenCode
 
-## Что выбрать
-
-| Инструмент | Модели | Платформы |
-| --- | --- | --- |
-| Claude Code | Только Claude | Linux, macOS, Windows |
-| Codex | Все модели, кроме Claude | Linux, macOS, Windows |
-| OpenCode | Все доступные модели | Linux, macOS, Windows |
-
-## Требования
-
-### Linux/macOS
-
-- `curl`
-- `python3`
-- Установленный целевой AI-инструмент
-- `bash` и `shellcheck` — только для локального запуска проверок (см. «Проверки»)
-
-### Windows
-
-- PowerShell 5.0 или выше
-- Установленный целевой AI-инструмент
-
-## Подробности
-
-### Как работает установка
-
-Каждый скрипт:
-
-1. Запрашивает API-ключ без отображения в терминале (или берёт его из `NORMAHUB_API_KEY`).
-2. Загружает каталог моделей с NormaHub API.
-3. Отбирает модели, совместимые с выбранным инструментом.
-4. Записывает URL API, ключ, модель по умолчанию и каталог моделей в конфигурацию.
-5. Ограничивает права доступа к конфигурационным файлам на Linux/macOS.
-6. Пишет конфигурацию атомарно: файл создаётся рядом и подменяется целиком, поэтому
-   сбой, Ctrl-C или заполненный диск не оставят обрезанный `settings.json`.
-
-С `--dry-run` шаги 1–5 не выполняются: скрипт только печатает целевые пути и выходит.
-
-### Файлы конфигурации
-
-- Claude Code: `~/.claude/settings.json`
-- Codex: `~/.codex/config.toml`
-- OpenCode: `~/.config/opencode/opencode.json`
-
-Пути можно изменить переменными окружения:
-
-- Claude Code: `CLAUDE_CONFIG_DIR`
-- Codex: `CODEX_HOME`
-- OpenCode: `OPENCODE_CONFIG_DIR`
-
-### Что настраивается
-
-#### Claude Code
-
-```json
-{
-  "env": {
-    "ANTHROPIC_BASE_URL": "https://api.normahub.cc",
-    "ANTHROPIC_AUTH_TOKEN": "ваш-ключ",
-    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
-    "CLAUDE_CODE_DISABLE_1M_CONTEXT": "1"
-  },
-  "model": "claude-opus-4-6"
-}
-```
-
-#### Codex
-
-```toml
-model = "модель-по-умолчанию"
-model_provider = "normahub"
-model_catalog_json = "/путь/к/каталогу.json"
-
-[model_providers.normahub]
-name = "NormaHub"
-base_url = "https://api.normahub.cc/v1"
-wire_api = "responses"
-experimental_bearer_token = "ваш-ключ"
-```
-
-#### OpenCode
+- Файл: `$OPENCODE_CONFIG_DIR/opencode.json` (или `opencode.jsonc`, или
+  `$XDG_CONFIG_HOME/opencode/opencode.json`).
+- Используется официальная вложенная схема `provider.<name>.options`:
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "normahub/модель-по-умолчанию",
   "provider": {
     "normahub": {
       "npm": "@ai-sdk/openai-compatible",
-      "apiKey": "ваш-ключ",
-      "baseURL": "https://api.normahub.cc/v1"
+      "name": "NormaHub (OpenAI)",
+      "options": {
+        "baseURL": "https://api.normahub.cc/v1",
+        "apiKey": "{env:NORMAHUB_API_KEY}"
+      }
     },
     "normahub-anthropic": {
       "npm": "@ai-sdk/anthropic",
-      "apiKey": "ваш-ключ",
-      "baseURL": "https://api.normahub.cc/v1"
+      "name": "NormaHub (Claude)",
+      "options": {
+        "baseURL": "https://api.normahub.cc",
+        "apiKey": "{env:NORMAHUB_API_KEY}",
+        "headers": {
+          "Authorization": "Bearer {env:NORMAHUB_API_KEY}"
+        }
+      }
     }
   }
 }
 ```
 
-### Безопасность
+---
 
-- API-ключ хранится локально в конфигурационном файле с правами `600`.
-- Ввод ключа скрыт в терминале, а после Ctrl-C или ошибки ввод терминала восстанавливается.
-- Ключ можно не вводить интерактивно: `NORMAHUB_API_KEY` читается без эха и без истории команд.
-- Скрипты учитывают существующую конфигурацию перед обновлением и отказываются перезаписывать
-  повреждённый JSON/TOML.
-- Скрипты не требуют root и пишут только в каталог конфигурации инструмента (путь задаётся
-  `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`). Права существующего каталога не меняются.
-- Загрузка каталога идёт только по HTTPS (`--proto '=https' --proto-redir '=https'`) с таймаутами;
-  JSON от прокси-заглушки или captive portal отклоняется с понятной ошибкой, а не трейсбеком.
-- Windows-версии используют PowerShell `SecureString`; путь к `.bat` передаётся в PowerShell через
-  переменную окружения, поэтому кавычка или апостроф в пути не ломают запуск.
+## Разработка и проверки
 
-### Устранение неполадок
-
-**`curl is required` или `python3 is required`**
-
-Установите недостающую утилиту через пакетный менеджер системы.
-
-**`failed to download` моделей**
-
-Проверьте подключение к интернету и доступность `https://api.normahub.cc`.
-
-**`API key cannot be empty`**
-
-Повторите запуск и введите API-ключ. При вводе символы не отображаются.
-
-**`could not read the API key from stdin`**
-
-Скрипт запущен без терминала и без ключа. Задайте `NORMAHUB_API_KEY` или запустите его
-интерактивно; поддерживается и передача ключа через stdin (`echo "$KEY" | ./install_claude.sh`).
-
-**`failed to download` и следом `invalid model catalog`**
-
-Ответ не является JSON — обычно это captive portal, VPN-заглушка или блокировка на стороне
-провайдера. Проверьте `./check_normahub.sh`.
-
-**Конфигурация не применяется**
-
-Полностью перезапустите инструмент и проверьте права доступа к конфигурационному файлу.
-
-## Проверки
+Корневые `install*.sh`, `doctor.sh`, `check_normahub.sh` и `SHA256SUMS`
+генерируются детерминированно из `src/unix/` через `scripts/build.py`:
 
 ```bash
-shellcheck --severity=style -s sh *.sh tests/run.sh tests/bin/curl
-bash -n install_claude.sh    # и остальные скрипты
-sh -n install_claude.sh
-sh tests/run.sh              # офлайн-тесты: без сети, без root, во временном HOME
+python3 scripts/build.py --check
+shellcheck --severity=style -s sh src/unix/common.sh src/unix/doctor.sh \
+  install.sh install_claude.sh install_codex.sh install_opencode.sh \
+  doctor.sh check_normahub.sh tests/run.sh tests/bin/curl
+ruff check src/unix/configure.py scripts/build.py tests/test_configure.py
+python3 -m unittest discover -s tests -p 'test_*.py' -v
+sh tests/run.sh
+bash tests/run.sh
+busybox sh tests/run.sh
+sha256sum -c SHA256SUMS
 ```
-
-`tests/run.sh` подменяет `curl` (`tests/bin/curl`) и каталог моделей
-(`tests/fixtures/catalog.json`), поэтому работает без доступа к `api.normahub.cc` и без
-настоящего ключа. CI (`.github/workflows/ci.yml`) выполняет shellcheck, `bash -n`/`sh -n`
-и этот набор тестов.
-
-## Поддержка
-
-- NormaHub: [normahub.cc](https://normahub.cc)
-- Issues: [GitHub Issues](../../issues)
 
 ## Лицензия
 
-Скрипты предоставляются «как есть» для автоматизации настройки AI-инструментов с NormaHub.
+Проект распространяется по лицензии [MIT](LICENSE).

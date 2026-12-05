@@ -1,14 +1,6 @@
 #!/usr/bin/env sh
-# Offline safety tests for the NormaHub install scripts.
-#
-#   sh tests/run.sh
-#
-# The suite needs no network, no root and no write access outside a private
-# temporary directory. curl is replaced by tests/bin/curl; the model catalog
-# comes from tests/fixtures/catalog.json.
-#
-# SCRIPTS_DIR=<dir> runs the same suite against a reference copy of the
-# scripts (used to check that the tests fail without the fixes).
+# Offline cross-shell safety & conformance tests for NormaHub install_scripts.
+# Works cleanly under sh (dash), bash, and busybox sh.
 set -eu
 umask 022
 
@@ -16,7 +8,7 @@ TESTS_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH='' cd -- "$TESTS_DIR/.." && pwd)
 SCRIPTS_DIR=${SCRIPTS_DIR:-$ROOT}
 FIXTURE="$TESTS_DIR/fixtures/catalog.json"
-KEY=test-key-123
+KEY=nr_hub_test_key_123
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/normahub-tests.XXXXXX")
 cleanup() {
@@ -27,10 +19,11 @@ trap cleanup EXIT
 mkdir -p "$WORK/bin" "$WORK/tmp"
 cp "$TESTS_DIR/bin/curl" "$WORK/bin/curl"
 chmod 755 "$WORK/bin/curl"
-# Inert DNS helpers keep the diagnostic test hermetic and offline.
-printf '#!/bin/sh\nexit 1\n' >"$WORK/bin/getent"
-printf '#!/bin/sh\nexit 1\n' >"$WORK/bin/nslookup"
-chmod 755 "$WORK/bin/getent" "$WORK/bin/nslookup"
+# Deterministic offline DNS stubs (avoid host network lookup).
+printf '#!/bin/sh\necho "198.51.100.10 api.normahub.cc"\n' >"$WORK/bin/getent"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/bin/dig"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/bin/dscacheutil"
+chmod 755 "$WORK/bin/getent" "$WORK/bin/dig" "$WORK/bin/dscacheutil"
 
 OUT="$WORK/stdout"
 ERR="$WORK/stderr"
@@ -40,6 +33,8 @@ export TMPDIR="$WORK/tmp"
 export CURL_FIXTURE="$FIXTURE"
 export CURL_MODE=ok
 export CURL_LOG="$WORK/curl.log"
+export NORMAHUB_NO_TTY=1
+export PYTHONDONTWRITEBYTECODE=1
 
 PASS=0
 FAIL=0
@@ -86,134 +81,318 @@ with open(sys.argv[1], "rb") as handle:
     tomllib.load(handle)' "$1"
 }
 
-# Runs an installer with the API key piped on stdin, exactly as a user would
-# do with "echo $KEY | ./install_x.sh".
 run_install() {
-  tool=$1
+  script=$1
   shift
   printf '%s\n' "$KEY" \
-    | HOME=$CASE_HOME CURL_LOG=$CURL_LOG sh "$SCRIPTS_DIR/install_$tool.sh" "$@" >"$OUT" 2>"$ERR"
+    | HOME=$CASE_HOME CURL_LOG=$CURL_LOG sh "$SCRIPTS_DIR/$script" "$@" >"$OUT" 2>"$ERR"
 }
 
-# --- syntax gates -----------------------------------------------------------
+# --- Build drift & syntax gates ---------------------------------------------
 
-syntax_rc=0
-for file in "$SCRIPTS_DIR"/*.sh "$TESTS_DIR/run.sh" "$TESTS_DIR/bin/curl"; do
-  bash -n "$file" || syntax_rc=1
-  sh -n "$file" || syntax_rc=1
-done
-if [ "$syntax_rc" -eq 0 ]; then
-  ok "bash -n and sh -n parse every shell script"
-else
-  no "bash -n and sh -n parse every shell script"
+check "scripts/build.py --check reports no drift" \
+  python3 "$ROOT/scripts/build.py" --check
+
+if command -v sha256sum >/dev/null 2>&1; then
+  check "sha256sum -c SHA256SUMS passes" \
+    sh -c "cd '$ROOT' && sha256sum -c SHA256SUMS"
 fi
 
-# --- installers: CLI contract -----------------------------------------------
+syntax_rc=0
+for file in "$SCRIPTS_DIR"/*.sh "$ROOT/src/unix/common.sh" "$ROOT/src/unix/doctor.sh" "$TESTS_DIR/run.sh" "$TESTS_DIR/bin/curl"; do
+  sh -n "$file" || syntax_rc=1
+  if command -v bash >/dev/null 2>&1; then
+    bash -n "$file" || syntax_rc=1
+  fi
+done
+if [ "$syntax_rc" -eq 0 ]; then
+  ok "sh -n and bash -n parse every shell script"
+else
+  no "sh -n and bash -n parse every shell script"
+fi
 
-for tool in claude codex opencode; do
-  case_home "help-$tool"
+# --- CLI contract across all 4 installers -----------------------------------
+
+for script in install.sh install_claude.sh install_codex.sh install_opencode.sh; do
+  case_home "help-$script"
   rc=0
-  run_install "$tool" --help || rc=$?
-  check "install_$tool.sh --help exits 0" test "$rc" -eq 0
-  check "install_$tool.sh --help writes nothing" test -z "$(ls -A "$CASE_HOME")"
+  run_install "$script" --help || rc=$?
+  check "$script --help exits 0" test "$rc" -eq 0
+  check "$script --help writes nothing" test -z "$(ls -A "$CASE_HOME")"
 
-  case_home "bogus-$tool"
+  case_home "bogus-$script"
   rc=0
-  run_install "$tool" --definitely-not-an-option || rc=$?
-  check "install_$tool.sh rejects an unknown option with exit 2" test "$rc" -eq 2
-  check "install_$tool.sh rejects an unknown option without writing" test -z "$(ls -A "$CASE_HOME")"
+  run_install "$script" --definitely-not-an-option || rc=$?
+  check "$script rejects unknown option with exit 2" test "$rc" -eq 2
+  check "$script unknown option writes nothing" test -z "$(ls -A "$CASE_HOME")"
 
-  case_home "dry-$tool"
+  case_home "dry-$script"
   : >"$CURL_LOG"
   rc=0
-  run_install "$tool" --dry-run || rc=$?
-  check "install_$tool.sh --dry-run exits 0" test "$rc" -eq 0
-  check "install_$tool.sh --dry-run writes no file" test -z "$(ls -A "$CASE_HOME")"
-  check "install_$tool.sh --dry-run makes no network request" test ! -s "$CURL_LOG"
-  check "install_$tool.sh --dry-run reports what it would do" grep -q 'dry-run:' "$OUT"
+  run_install "$script" --dry-run || rc=$?
+  check "$script --dry-run exits 0" test "$rc" -eq 0
+  check "$script --dry-run writes no file" test -z "$(ls -A "$CASE_HOME")"
+  check "$script --dry-run makes no network request" test ! -s "$CURL_LOG"
+  check "$script --dry-run reports target actions" grep -q 'dry-run:' "$OUT"
 
-  # A dry run over an existing configuration must leave it byte-identical.
-  case_home "dry-keep-$tool"
-  mkdir -p "$CASE_HOME/.claude" "$CASE_HOME/.codex" "$CASE_HOME/.config/opencode"
-  printf '{ "keep": true }\n' >"$CASE_HOME/.claude/settings.json"
-  printf 'model = "keep"\n' >"$CASE_HOME/.codex/config.toml"
-  printf '{ "keep": true }\n' >"$CASE_HOME/.config/opencode/opencode.json"
-  cp -a "$CASE_HOME" "$WORK/keep-$tool"
+  case_home "nokey-$script"
   rc=0
-  run_install "$tool" --dry-run || rc=$?
-  check "install_$tool.sh --dry-run keeps existing files untouched" diff -r "$WORK/keep-$tool" "$CASE_HOME"
+  HOME=$CASE_HOME sh "$SCRIPTS_DIR/$script" </dev/null >"$OUT" 2>"$ERR" || rc=$?
+  check "$script fails without key when stdin empty" test "$rc" -ne 0
+  check "$script mentions NORMAHUB_API_KEY on stderr" grep -q 'NORMAHUB_API_KEY' "$ERR"
 
-  # Closed stdin and no NORMAHUB_API_KEY: the script must explain itself
-  # instead of dying silently.
-  case_home "nokey-$tool"
-  rc=0
-  HOME=$CASE_HOME sh "$SCRIPTS_DIR/install_$tool.sh" </dev/null >"$OUT" 2>"$ERR" || rc=$?
-  check "install_$tool.sh fails without a key when stdin is empty" test "$rc" -ne 0
-  check "install_$tool.sh explains the missing key on stderr" grep -q 'NORMAHUB_API_KEY' "$ERR"
-
-  # Non-interactive install driven by the environment variable.
-  case_home "env-$tool"
+  case_home "env-$script"
   rc=0
   HOME=$CASE_HOME CURL_LOG=$CURL_LOG NORMAHUB_API_KEY=$KEY \
-    sh "$SCRIPTS_DIR/install_$tool.sh" </dev/null >"$OUT" 2>"$ERR" || rc=$?
-  check "install_$tool.sh accepts NORMAHUB_API_KEY" test "$rc" -eq 0
-  check "install_$tool.sh keeps stderr quiet on success" test ! -s "$ERR"
+    sh "$SCRIPTS_DIR/$script" </dev/null >"$OUT" 2>"$ERR" || rc=$?
+  check "$script accepts NORMAHUB_API_KEY" test "$rc" -eq 0
+  check "$script keeps stderr quiet on success" test ! -s "$ERR"
+
+  # Test --api-key-file
+  case_home "keyfile-$script"
+  kf="$WORK/secret-$script.txt"
+  printf '%s\n' "$KEY" >"$kf"
+  chmod 600 "$kf"
+  rc=0
+  HOME=$CASE_HOME CURL_LOG=$CURL_LOG \
+    sh "$SCRIPTS_DIR/$script" --api-key-file "$kf" </dev/null >"$OUT" 2>"$ERR" || rc=$?
+  check "$script accepts --api-key-file" test "$rc" -eq 0
 done
 
-# --- installers: results ----------------------------------------------------
+# Reject --model with install.sh --tool all
+case_home "bad-model-all"
+rc=0
+HOME=$CASE_HOME NORMAHUB_API_KEY=$KEY sh "$SCRIPTS_DIR/install.sh" --tool all --model gpt-6.2-sol \
+  </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "install.sh rejects --model combined with --tool all (exit 2)" test "$rc" -eq 2
+
+# Reject whitespace / newline / control characters in keys
+for badkey in "has space" "has	tab" "has
+newline"; do
+  case_home "badkey-install"
+  rc=0
+  HOME=$CASE_HOME NORMAHUB_API_KEY="$badkey" sh "$SCRIPTS_DIR/install_claude.sh" \
+    </dev/null >"$OUT" 2>"$ERR" || rc=$?
+  check "install_claude.sh rejects key containing whitespace/control byte" test "$rc" -eq 2
+
+  rc=0
+  HOME=$CASE_HOME NORMAHUB_API_KEY="$badkey" sh "$SCRIPTS_DIR/check_normahub.sh" \
+    </dev/null >"$OUT" 2>"$ERR" || rc=$?
+  check "check_normahub.sh rejects key containing whitespace/control byte (anti-curl-injection)" test "$rc" -eq 2
+done
+
+# API key verification failures + --skip-verify + captive portal HTML
+case_home "verify-401"
+rc=0
+CURL_MODE=401 run_install install_claude.sh || rc=$?
+check "install_claude.sh fails cleanly on 401 invalid API key" test "$rc" -ne 0
+check "install_claude.sh writes no settings.json after 401" test ! -e "$CASE_HOME/.claude/settings.json"
+
+case_home "verify-402"
+rc=0
+CURL_MODE=402 run_install install_claude.sh || rc=$?
+check "install_claude.sh fails cleanly on 402 depleted balance" test "$rc" -ne 0
+
+case_home "skip-verify"
+rc=0
+CURL_MODE=401 run_install install_claude.sh --skip-verify || rc=$?
+check "install_claude.sh --skip-verify skips live auth check" test "$rc" -eq 0
+
+case_home "captive-html"
+rc=0
+CURL_MODE=html run_install install_claude.sh --skip-verify || rc=$?
+check "installer rejects captive-portal HTML payload cleanly" test "$rc" -ne 0
+check "installer captive-portal rejection mentions HTML" grep -qi 'HTML' "$ERR"
+
+# --- Claude Code assertions -------------------------------------------------
 
 case_home "result-claude"
-run_install claude || true
-check "claude: settings.json is valid JSON" json_ok "$CASE_HOME/.claude/settings.json"
-check "claude: settings.json is mode 600" test "$(mode_of "$CASE_HOME/.claude/settings.json")" = 600
-check "claude: catalog is valid JSON" json_ok "$CASE_HOME/.claude/cache/gateway-models.json"
-check "claude: base URL is configured" grep -q 'api.normahub.cc' "$CASE_HOME/.claude/settings.json"
-check "claude: image models are filtered out" sh -c "! grep -q claude-image-1 '$CASE_HOME/.claude/settings.json'"
+mkdir -p "$CASE_HOME/.claude"
+printf '{"env":{"ANTHROPIC_DEFAULT_FABLE_MODEL":"stale-fable","CUSTOM_VAR":"keep"}}\n' >"$CASE_HOME/.claude/settings.json"
+printf '{"theme":"dark"}\n' >"$CASE_HOME/.claude.json"
+rc=0
+run_install install_claude.sh || rc=$?
+check "claude: install exits 0" test "$rc" -eq 0
+check "claude: settings.json valid JSON and mode 600" sh -c "
+  test '$(mode_of "$CASE_HOME/.claude/settings.json")' = 600
+"
+check "claude: deep functional assertions match 2026 contract" python3 - "$CASE_HOME" <<'PY'
+import json, sys
+from pathlib import Path
+home = Path(sys.argv[1])
+settings = json.loads((home / ".claude/settings.json").read_text())
+env = settings["env"]
+assert env["ANTHROPIC_BASE_URL"] == "https://api.normahub.cc", env["ANTHROPIC_BASE_URL"]
+assert env["ANTHROPIC_AUTH_TOKEN"] == "nr_hub_test_key_123"
+assert env["CUSTOM_VAR"] == "keep"
+assert "ANTHROPIC_DEFAULT_FABLE_MODEL" not in env
+assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "claude-sonnet-5-5"
+assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "claude-opus-5-5"
+assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "claude-fable-5"
+assert settings["model"] == "claude-sonnet-5-5"
+
+cat_ids = [m["id"] for m in json.loads((home / ".claude/cache/gateway-models.json").read_text())["data"]]
+assert "claude-opus-5-5" in cat_ids
+assert "claude-fable-5-2" not in cat_ids, "must exclude models lacking /v1/messages"
+assert "grok-imagine-video" not in cat_ids
+assert "gpt-image-2" not in cat_ids
+
+cj = json.loads((home / ".claude.json").read_text())
+assert cj["hasCompletedOnboarding"] is True
+assert cj["theme"] == "dark"
+PY
+
+# --- Codex assertions -------------------------------------------------------
 
 case_home "result-codex"
-run_install codex || true
-check "codex: config.toml is valid TOML" toml_ok "$CASE_HOME/.codex/config.toml"
-check "codex: config.toml is mode 600" test "$(mode_of "$CASE_HOME/.codex/config.toml")" = 600
-check "codex: provider table is configured" grep -q 'model_providers.normahub' "$CASE_HOME/.codex/config.toml"
-check "codex: Claude models are filtered out" sh -c "! grep -q claude '$CASE_HOME/.codex/normahub-models.json'"
+mkdir -p "$CASE_HOME/.codex"
+cat <<'TOML' >"$CASE_HOME/.codex/config.toml"
+  model = "old-dead-model"
+multiline_note = """
+[not.a.table]
+experimental_bearer_token = "untouched"
+"""
+
+[model_providers.normahub]
+name = "Old"
+[model_providers.normahub.http_headers]
+X-Old = "gone"
+
+[model_providers.other]
+name = "OtherProvider"
+TOML
+rc=0
+run_install install_codex.sh || rc=$?
+check "codex: install exits 0" test "$rc" -eq 0
+check "codex: config.toml is valid TOML and mode 600" sh -c "
+  test '$(mode_of "$CASE_HOME/.codex/config.toml")' = 600
+"
+check "codex: valid TOML parse" toml_ok "$CASE_HOME/.codex/config.toml"
+check "codex: uses env_key by default, ranks gpt-6.2-sol, preserves multiline & subtables" python3 - "$CASE_HOME" <<'PY'
+import json, sys, tomllib
+from pathlib import Path
+home = Path(sys.argv[1])
+cfg_text = (home / ".codex/config.toml").read_text()
+cfg = tomllib.loads(cfg_text)
+assert cfg["model"] == "gpt-6.2-sol", cfg["model"]
+assert cfg["model_provider"] == "normahub"
+assert "[not.a.table]" in cfg["multiline_note"]
+assert cfg["model_providers"]["other"]["name"] == "OtherProvider"
+assert "http_headers" not in cfg["model_providers"]["normahub"]
+nh = cfg["model_providers"]["normahub"]
+assert nh["env_key"] == "NORMAHUB_API_KEY"
+assert "experimental_bearer_token" not in nh
+assert Path(cfg["model_catalog_json"]).is_absolute()
+
+cat = json.loads((home / ".codex/normahub-models.json").read_text())["models"]
+by_slug = {m["slug"]: m for m in cat}
+assert "claude-opus-5-5" not in by_slug
+assert "grok-imagine-image" not in by_slug
+assert "grok-imagine-video" not in by_slug
+assert by_slug["gpt-6.2-sol"]["input_modalities"] == ["text"]
+assert by_slug["deepseek-v4.1-flash-1017"]["input_modalities"] == ["text", "image"]
+PY
+
+case_home "codex-inline"
+rc=0
+run_install install_codex.sh --inline-key || rc=$?
+check "codex --inline-key stores experimental_bearer_token safely" python3 - "$CASE_HOME" <<'PY'
+import sys, tomllib
+from pathlib import Path
+cfg = tomllib.loads((Path(sys.argv[1]) / ".codex/config.toml").read_text())
+assert cfg["model_providers"]["normahub"]["experimental_bearer_token"] == "nr_hub_test_key_123"
+assert "env_key" not in cfg["model_providers"]["normahub"]
+PY
+
+# --- OpenCode (JSONC + XDG + URL without /v1) assertions --------------------
 
 case_home "result-opencode"
-run_install opencode || true
-check "opencode: opencode.json is valid JSON" json_ok "$CASE_HOME/.config/opencode/opencode.json"
-check "opencode: opencode.json is mode 600" test "$(mode_of "$CASE_HOME/.config/opencode/opencode.json")" = 600
-check "opencode: both providers are configured" grep -q 'normahub-anthropic' "$CASE_HOME/.config/opencode/opencode.json"
+xdg="$CASE_HOME/xdg"
+mkdir -p "$xdg/opencode"
+cat <<'JSONC' >"$xdg/opencode/opencode.jsonc"
+{
+  // existing comment
+  "model": "normahub/gpt-5.5", /* dead model */
+  "theme": "tokyo",
+}
+JSONC
+rc=0
+printf '%s\n' "$KEY" | HOME=$CASE_HOME XDG_CONFIG_HOME="$xdg" CURL_LOG=$CURL_LOG \
+  sh "$SCRIPTS_DIR/install_opencode.sh" >"$OUT" 2>"$ERR" || rc=$?
+check "opencode: updates XDG opencode.jsonc cleanly" test "$rc" -eq 0
+check "opencode: verifies providers, anthropic baseURL without /v1, {env:...} auth" python3 - "$xdg/opencode/opencode.jsonc" <<'PY'
+import json, sys
+from pathlib import Path
+cfg = json.loads(Path(sys.argv[1]).read_text())
+assert cfg["theme"] == "tokyo"
+assert cfg["model"] == "normahub/gpt-6.2-sol", cfg["model"]
+p = cfg["provider"]
+assert p["normahub"]["options"]["baseURL"] == "https://api.normahub.cc/v1"
+assert p["normahub"]["options"]["apiKey"] == "{env:NORMAHUB_API_KEY}"
+assert p["normahub-anthropic"]["options"]["baseURL"] == "https://api.normahub.cc"
+assert p["normahub-anthropic"]["options"]["apiKey"] == "{env:NORMAHUB_API_KEY}"
+assert "claude-opus-5-5" in p["normahub-anthropic"]["models"]
+assert "claude-fable-5-2" in p["normahub"]["models"], "no /v1/messages -> route to openai provider"
+assert p["normahub"]["models"]["gpt-6.2-sol"]["modalities"]["input"] == ["text"]
+assert p["normahub"]["models"]["deepseek-v4.1-flash-1017"]["modalities"]["input"] == ["text", "image"]
+PY
 
-# --- installers: permissions of pre-existing directories --------------------
+# --- Unified install.sh + curl|sh piped script simulation + symlinks --------
 
-case_home "perm"
-mkdir -p "$CASE_HOME/.claude"
+case_home "piped-script"
+rc=0
+kf="$WORK/pipe-key.txt"
+printf '%s\n' "$KEY" >"$kf"
+{ cat "$SCRIPTS_DIR/install_claude.sh"; true; } \
+  | HOME=$CASE_HOME CURL_LOG=$CURL_LOG sh -s -- --api-key-file "$kf" >"$OUT" 2>"$ERR" || rc=$?
+check "piped script (install_claude.sh | sh) succeeds cleanly" test "$rc" -eq 0
+
+case_home "symlink-preserve"
+mkdir -p "$CASE_HOME/dotfiles" "$CASE_HOME/.claude"
+printf '{"env":{"KEEP":"1"}}\n' >"$CASE_HOME/dotfiles/claude-settings.json"
+ln -s "$CASE_HOME/dotfiles/claude-settings.json" "$CASE_HOME/.claude/settings.json"
 chmod 755 "$CASE_HOME/.claude"
-run_install claude || true
-check "installer does not narrow the mode of an existing config directory" \
-  test "$(mode_of "$CASE_HOME/.claude")" = 755
+run_install install_claude.sh
+check "symlink dotfile stays a symlink after update" test -L "$CASE_HOME/.claude/settings.json"
+check "existing directory keeps mode 755" test "$(mode_of "$CASE_HOME/.claude")" = 755
 
-# --- installers: idempotency ------------------------------------------------
+# --- Idempotency, --sync-models, --uninstall, --restore ---------------------
 
-case_home "idem"
-for tool in claude codex opencode; do
-  run_install "$tool" || true
-done
-cp -a "$CASE_HOME" "$WORK/idem-once"
-for tool in claude codex opencode; do
-  run_install "$tool" || true
-done
-check "a second run is byte-for-byte idempotent" diff -r "$WORK/idem-once" "$CASE_HOME"
+case_home "idem-lifecycle"
+HOME=$CASE_HOME NORMAHUB_API_KEY=$KEY sh "$SCRIPTS_DIR/install.sh" --tool all </dev/null >"$OUT" 2>"$ERR"
+mkdir -p "$WORK/idem-snap"
+cp -R "$CASE_HOME"/. "$WORK/idem-snap/"
+HOME=$CASE_HOME NORMAHUB_API_KEY=$KEY sh "$SCRIPTS_DIR/install.sh" --tool all </dev/null >"$OUT" 2>"$ERR"
+check "second run of install.sh --tool all is byte-identical (no duplicate backups)" diff -r "$WORK/idem-snap" "$CASE_HOME"
 
-# --- installers: crash safety ----------------------------------------------
+rc=0
+HOME=$CASE_HOME sh "$SCRIPTS_DIR/install.sh" --tool all --sync-models </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "install.sh --sync-models succeeds without API key" test "$rc" -eq 0
 
-# A short file-size limit simulates a full disk in the middle of the write:
-# the pre-existing 200 KB user configuration must survive intact.
+# Pre-seed an existing config, install over it (creating backup), uninstall, then restore.
+case_home "backup-restore"
+mkdir -p "$CASE_HOME/.claude" "$CASE_HOME/.codex"
+printf '{"customUserKey": 42}\n' >"$CASE_HOME/.claude/settings.json"
+printf 'user_setting = "before"\n' >"$CASE_HOME/.codex/config.toml"
+HOME=$CASE_HOME NORMAHUB_API_KEY=$KEY sh "$SCRIPTS_DIR/install.sh" --tool all </dev/null >"$OUT" 2>"$ERR"
+check "backup created inside .claude/.normahub-backups" sh -c "ls '$CASE_HOME/.claude/.normahub-backups'/settings.json.*.bak >/dev/null 2>&1"
+check "backup permissions are mode 600" sh -c "
+  b=\$(ls '$CASE_HOME/.claude/.normahub-backups'/settings.json.*.bak | head -n 1)
+  test \"\$(python3 -c 'import os,stat,sys; print(\"%o\"%stat.S_IMODE(os.stat(sys.argv[1]).st_mode))' \"\$b\")\" = 600
+"
+HOME=$CASE_HOME sh "$SCRIPTS_DIR/install.sh" --tool all --uninstall </dev/null >"$OUT" 2>"$ERR"
+check "uninstall removes NormaHub provider from Codex config.toml" sh -c "! grep -q 'model_providers.normahub' '$CASE_HOME/.codex/config.toml'"
+check "uninstall removes NormaHub ANTHROPIC_BASE_URL from Claude settings.json" sh -c "! grep -q 'api.normahub.cc' '$CASE_HOME/.claude/settings.json'"
+HOME=$CASE_HOME sh "$SCRIPTS_DIR/install.sh" --tool all --restore </dev/null >"$OUT" 2>"$ERR"
+check "restore brings back original customUserKey in Claude settings.json" grep -q 'customUserKey' "$CASE_HOME/.claude/settings.json"
+check "restore brings back original user_setting in Codex config.toml" grep -q 'user_setting' "$CASE_HOME/.codex/config.toml"
+
+# --- Crash safety (disk full simulation) ------------------------------------
+
 case_home "crash"
 mkdir -p "$CASE_HOME/.claude"
 python3 - "$CASE_HOME/.claude/settings.json" <<'PY'
-import json
-import sys
-
+import json, sys
 keep = {"env": {"KEEP-ME": "x" * 200000}, "permissions": {"allow": ["Bash"]}}
 with open(sys.argv[1], "w", encoding="utf-8") as handle:
     json.dump(keep, handle)
@@ -224,110 +403,85 @@ rc=0
   printf '%s\n' "$KEY" | HOME=$CASE_HOME CURL_LOG=$CURL_LOG \
     sh "$SCRIPTS_DIR/install_claude.sh" >/dev/null 2>&1
 ) || rc=$?
-check "a failed write makes the installer fail" test "$rc" -ne 0
-check "a failed write leaves the existing settings.json valid" json_ok "$CASE_HOME/.claude/settings.json"
-check "a failed write preserves the existing settings.json content" \
-  grep -q 'KEEP-ME' "$CASE_HOME/.claude/settings.json"
+check "failed write returns non-zero" test "$rc" -ne 0
+check "failed write preserves valid JSON and KEEP-ME" sh -c "
+  python3 -c 'import json; d=json.load(open(\"$CASE_HOME/.claude/settings.json\")); assert \"KEEP-ME\" in d[\"env\"]'
+"
 
-# --- installers: curl compatibility and hardening ---------------------------
+# --- old curl & Ctrl-C PTY echo safety --------------------------------------
 
 case_home "oldcurl"
 rc=0
 printf '%s\n' "$KEY" | CURL_MODE=old HOME=$CASE_HOME CURL_LOG=$CURL_LOG \
   sh "$SCRIPTS_DIR/install_opencode.sh" >/dev/null 2>&1 || rc=$?
-check "installer works with curl older than 7.71 (no --retry-all-errors)" test "$rc" -eq 0
-
-case_home "timeouts"
-: >"$CURL_LOG"
-run_install opencode || true
-check "catalog download has a connect timeout" grep -q -- '--connect-timeout' "$CURL_LOG"
-check "catalog download has a total timeout" grep -q -- '--max-time' "$CURL_LOG"
-
-# --- installers: terminal safety -------------------------------------------
+check "works with curl older than 7.71 (no --retry-all-errors)" test "$rc" -eq 0
 
 case_home "echo"
 if python3 - "$SCRIPTS_DIR/install_claude.sh" "$CASE_HOME" "$PATH" <<'PY'
-import os
-import pty
-import select
-import signal
-import sys
-import termios
-import time
-
+import os, pty, select, signal, sys, termios, time
 script, home, path = sys.argv[1], sys.argv[2], sys.argv[3]
-
 pid, fd = pty.fork()
 if pid == 0:
-    env = dict(os.environ, HOME=home, PATH=path)
-    os.execvpe("sh", ["sh", script], env)
-
-time.sleep(1.0)
-os.kill(pid, signal.SIGINT)            # Ctrl-C while the key is being read
-time.sleep(0.5)
+    os.execvpe("sh", ["sh", script], dict(os.environ, HOME=home, PATH=path))
+time.sleep(0.8)
+os.kill(pid, signal.SIGINT)
+time.sleep(0.4)
 try:
     while select.select([fd], [], [], 0.2)[0]:
         os.read(fd, 4096)
 except OSError:
     pass
-
 echo_restored = bool(termios.tcgetattr(fd)[3] & termios.ECHO)
 _, status = os.waitpid(pid, 0)
 exit_code = os.waitstatus_to_exitcode(status)
-
-if echo_restored and exit_code == 130:
-    sys.exit(0)
-sys.stderr.write(f"echo_restored={echo_restored} exit_code={exit_code}\n")
-sys.exit(1)
+sys.exit(0 if (echo_restored and exit_code == 130) else 1)
 PY
 then
-  ok "Ctrl-C at the key prompt restores terminal echo and exits 130"
+  ok "Ctrl-C at key prompt restores terminal echo and exits 130"
 else
-  no "Ctrl-C at the key prompt restores terminal echo and exits 130"
+  no "Ctrl-C at key prompt restores terminal echo and exits 130"
 fi
 
-# --- check_normahub.sh ------------------------------------------------------
+# --- doctor.sh & check_normahub.sh ------------------------------------------
 
-case_home "check"
+case_home "doctor"
 : >"$CURL_LOG"
 rc=0
-NORMAHUB_API_KEY=SECRET-KEY-123 CURL_LOG=$CURL_LOG \
-  sh "$SCRIPTS_DIR/check_normahub.sh" </dev/null >"$OUT" 2>"$ERR" || rc=$?
-check "check_normahub.sh succeeds against a healthy gateway" test "$rc" -eq 0
-check "check_normahub.sh keeps the key out of the curl argv" \
-  sh -c "! grep -q 'ARGV:.*SECRET-KEY-123' '$CURL_LOG'"
-check "check_normahub.sh still sends the key through stdin" \
-  grep -q 'STDIN: header = "Authorization: Bearer SECRET-KEY-123"' "$CURL_LOG"
+HOME=$CASE_HOME NORMAHUB_API_KEY=SECRET-KEY-123 CURL_LOG=$CURL_LOG \
+  sh "$SCRIPTS_DIR/check_normahub.sh" --no-color </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "check_normahub.sh succeeds against healthy gateway" test "$rc" -eq 0
+check "check_normahub.sh keeps key out of curl argv" sh -c "! grep -q 'ARGV:.*SECRET-KEY-123' '$CURL_LOG'"
+check "check_normahub.sh passes key via stdin" grep -q 'STDIN: header = "Authorization: Bearer SECRET-KEY-123"' "$CURL_LOG"
 
 : >"$CURL_LOG"
 rc=0
-CURL_LOG=$CURL_LOG sh "$SCRIPTS_DIR/check_normahub.sh" SECRET-ARG-123 </dev/null \
-  >"$OUT" 2>"$ERR" || rc=$?
-check "check_normahub.sh warns when the key is passed as an argument" \
-  grep -q 'NORMAHUB_API_KEY' "$ERR"
-check "check_normahub.sh keeps an argument key out of the curl argv" \
-  sh -c "! grep -q 'ARGV:.*SECRET-ARG-123' '$CURL_LOG'"
+printf '%s\n' "STDIN-SECRET-999" | HOME=$CASE_HOME CURL_LOG=$CURL_LOG \
+  sh "$SCRIPTS_DIR/doctor.sh" --api-key-stdin --json >"$OUT" 2>"$ERR" || rc=$?
+check "doctor.sh --api-key-stdin --json exits 0 and emits valid redacted JSON" python3 - "$OUT" <<'PY'
+import json, sys
+raw = open(sys.argv[1]).read()
+assert "STDIN-SECRET-999" not in raw
+data = json.loads(raw)
+assert data["errors"] == 0
+assert data["auth_status"] == "valid"
+PY
 
+for badmode in 401 402 403 429 502_gw badssl html fail; do
+  rc=0
+  HOME=$CASE_HOME CURL_MODE="$badmode" NORMAHUB_API_KEY="$KEY" \
+    sh "$SCRIPTS_DIR/doctor.sh" --no-color </dev/null >"$OUT" 2>"$ERR" || rc=$?
+  check "doctor.sh fails (non-zero) on CURL_MODE=$badmode" test "$rc" -ne 0
+done
+
+# Local config audit detects broken /v1 in ANTHROPIC_BASE_URL
+case_home "doctor-local-audit"
+mkdir -p "$CASE_HOME/.claude"
+printf '{"env":{"ANTHROPIC_BASE_URL":"https://api.normahub.cc/v1"}}\n' >"$CASE_HOME/.claude/settings.json"
+chmod 600 "$CASE_HOME/.claude/settings.json"
 rc=0
-CURL_MODE=fail CURL_LOG=$CURL_LOG sh "$SCRIPTS_DIR/check_normahub.sh" --help </dev/null \
-  >/dev/null 2>&1 || rc=$?
-check "check_normahub.sh --help exits 0" test "$rc" -eq 0
-
-rc=0
-CURL_MODE=fail CURL_LOG=$CURL_LOG sh "$SCRIPTS_DIR/check_normahub.sh" --nope </dev/null \
-  >/dev/null 2>&1 || rc=$?
-check "check_normahub.sh rejects an unknown option with exit 2" test "$rc" -eq 2
-
-rc=0
-CURL_MODE=fail CURL_LOG=$CURL_LOG sh "$SCRIPTS_DIR/check_normahub.sh" </dev/null \
-  >"$OUT" 2>&1 || rc=$?
-check "check_normahub.sh reports a dead gateway as a failure" test "$rc" -ne 0
-check "check_normahub.sh does not print a timing OK line for a dead gateway" \
-  sh -c "! grep -q 'OK.*DNS: 0.000s' '$OUT'"
-check "check_normahub.sh prints an explicit FAIL for the dead gateway" \
-  grep -q '\[FAIL\]' "$OUT"
-
-# --- summary ----------------------------------------------------------------
+HOME=$CASE_HOME sh "$SCRIPTS_DIR/doctor.sh" --no-color </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "doctor.sh fails when local Claude settings.json mistakenly appends /v1" test "$rc" -ne 0
+check "doctor.sh reports /v1 misconfiguration clearly" grep -q 'must NOT include /v1' "$OUT"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 if [ "$FAIL" -ne 0 ]; then

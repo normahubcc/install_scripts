@@ -1,0 +1,453 @@
+# Shared POSIX installer logic bundled into install*.sh by scripts/build.py.
+# Assumes INSTALL_SCRIPT_NAME and DEFAULT_TOOL are defined by the header.
+
+main() {
+  umask 077
+
+  API_URL="https://api.normahub.cc/api/v1/public/models"
+  VERIFY_URL="https://api.normahub.cc/v1/models"
+  DOCS_URL="https://normahub.cc/docs"
+  DASHBOARD_URL="https://normahub.cc/dashboard"
+
+  ACTION="install"
+  TOOL="${DEFAULT_TOOL}"
+  MODEL=""
+  INLINE_KEY=0
+  SKIP_VERIFY=0
+  DRY_RUN=0
+  KEY_FROM_STDIN=0
+  KEY_FILE_ARG=""
+
+  TMP_MODELS=""
+  TMP_VERIFY=""
+  TMP_KEY=""
+  ECHO_DISABLED=0
+  CURL_RETRY_ALL=""
+
+  usage() {
+    if [ "$DEFAULT_TOOL" = "auto" ]; then
+      printf '%s\n' "Usage: ${INSTALL_SCRIPT_NAME} [--tool claude|codex|opencode|all] [OPTIONS]"
+    else
+      printf '%s\n' "Usage: ${INSTALL_SCRIPT_NAME} [OPTIONS]"
+    fi
+    printf '%s\n' \
+      "" \
+      "Configure AI coding tools for the NormaHub gateway (https://normahub.cc/docs)." \
+      ""
+    if [ "$DEFAULT_TOOL" = "auto" ]; then
+      printf '%s\n' \
+        "  --tool NAME         target tool: claude, codex, opencode, or all."
+    fi
+    printf '%s\n' \
+      "  --model ID          pin a specific default model ID from the live catalog." \
+      "  --inline-key        store raw API key in Codex/OpenCode config (mode 600)" \
+      "                      instead of referencing {env:NORMAHUB_API_KEY} / env_key." \
+      "  --sync-models       refresh model catalogs without prompting for an API key." \
+      "  --skip-verify       skip live API key verification before writing configs." \
+      "  --api-key-stdin     read the API key strictly from stdin (for CI pipelines)." \
+      "  --api-key-file PATH read the API key from a file without env/argv exposure." \
+      "  --dry-run           print planned target paths and actions without writing." \
+      "  --uninstall         remove NormaHub entries while keeping other settings." \
+      "  --restore           restore the latest backup created by this installer." \
+      "  --help, -h          print this help and exit." \
+      "" \
+      "API key lookup priority: --api-key-file > --api-key-stdin > NORMAHUB_API_KEY >" \
+      "interactive /dev/tty prompt (works cleanly with 'curl -fsSL ... | sh')."
+  }
+
+  require_arg() {
+    if [ $# -lt 2 ] || [ -z "$2" ]; then
+      printf 'Error: option %s requires a value.\n' "$1" >&2
+      exit 2
+    fi
+  }
+
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --tool)
+        if [ "$DEFAULT_TOOL" != "auto" ]; then
+          printf '%s\n' "Error: --tool is only supported by install.sh." >&2
+          exit 2
+        fi
+        require_arg "$@"
+        TOOL=$2
+        shift 2
+        ;;
+      --model)
+        require_arg "$@"
+        MODEL=$2
+        shift 2
+        ;;
+      --inline-key)
+        INLINE_KEY=1
+        shift
+        ;;
+      --sync-models)
+        ACTION="sync-models"
+        shift
+        ;;
+      --skip-verify)
+        SKIP_VERIFY=1
+        shift
+        ;;
+      --api-key-stdin)
+        KEY_FROM_STDIN=1
+        shift
+        ;;
+      --api-key-file)
+        require_arg "$@"
+        KEY_FILE_ARG=$2
+        shift 2
+        ;;
+      --dry-run)
+        DRY_RUN=1
+        shift
+        ;;
+      --uninstall)
+        ACTION="uninstall"
+        shift
+        ;;
+      --restore)
+        ACTION="restore"
+        shift
+        ;;
+      --help|-h)
+        usage
+        exit 0
+        ;;
+      *)
+        printf 'Error: unknown argument: %s\n' "$1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  restore_tty() {
+    if [ "$ECHO_DISABLED" -eq 1 ]; then
+      stty echo </dev/tty 2>/dev/null || stty echo 2>/dev/null || true
+      ECHO_DISABLED=0
+    fi
+  }
+
+  cleanup() {
+    _nh_rc=$?
+    restore_tty
+    if [ -n "$TMP_MODELS" ]; then
+      rm -f "$TMP_MODELS"
+    fi
+    if [ -n "$TMP_VERIFY" ]; then
+      rm -f "$TMP_VERIFY"
+    fi
+    if [ -n "$TMP_KEY" ]; then
+      rm -f "$TMP_KEY"
+    fi
+    exit "$_nh_rc"
+  }
+
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+
+  case $TOOL in
+    auto|claude|codex|opencode|all) ;;
+    *)
+      printf 'Error: invalid --tool "%s" (expected claude, codex, opencode, or all).\n' "$TOOL" >&2
+      exit 2
+      ;;
+  esac
+
+  if [ -n "$KEY_FILE_ARG" ] && [ "$KEY_FROM_STDIN" -eq 1 ]; then
+    printf '%s\n' "Error: --api-key-file and --api-key-stdin cannot be combined." >&2
+    exit 2
+  fi
+
+  if [ -n "$MODEL" ] && { [ "$TOOL" = "all" ] || [ "$TOOL" = "auto" ]; }; then
+    if [ "$DRY_RUN" -eq 0 ] && { [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; }; then
+      printf '%s\n' "Error: --model requires a specific --tool (claude, codex, or opencode)." >&2
+      exit 2
+    fi
+  fi
+
+  _nh_tmp_dir=${TMPDIR:-/tmp}
+  _nh_tmp_dir=${_nh_tmp_dir%/}
+
+  claude_dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+  claude_json=${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/.claude.json}
+  claude_json=${claude_json:-$HOME/.claude.json}
+  codex_dir=${CODEX_HOME:-$HOME/.codex}
+  if [ -n "${OPENCODE_CONFIG_DIR:-}" ]; then
+    opencode_dir=$OPENCODE_CONFIG_DIR
+  elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    opencode_dir="$XDG_CONFIG_HOME/opencode"
+  else
+    opencode_dir="$HOME/.config/opencode"
+  fi
+  opencode_file="$opencode_dir/opencode.json"
+  if [ -e "$opencode_dir/opencode.jsonc" ] && [ ! -e "$opencode_file" ]; then
+    opencode_file="$opencode_dir/opencode.jsonc"
+  fi
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    _nh_dry_tools=$TOOL
+    if [ "$_nh_dry_tools" = "auto" ]; then
+      _nh_dry_tools="all"
+    fi
+    printf 'dry-run: action=%s tool=%s inline_key=%s\n' "$ACTION" "$_nh_dry_tools" "$INLINE_KEY"
+    case $_nh_dry_tools in
+      claude|all)
+        printf 'dry-run: would update Claude Code settings in %s and %s\n' \
+          "$claude_dir/settings.json" "$claude_json"
+        printf 'dry-run: Claude catalog: %s\n' "$claude_dir/cache/gateway-models.json"
+        ;;
+    esac
+    case $_nh_dry_tools in
+      codex|all)
+        printf 'dry-run: would update Codex config in %s and %s\n' \
+          "$codex_dir/config.toml" "$codex_dir/normahub-models.json"
+        ;;
+    esac
+    case $_nh_dry_tools in
+      opencode|all)
+        printf 'dry-run: would update OpenCode config in %s\n' "$opencode_file"
+        ;;
+    esac
+    printf '%s\n' "dry-run: no network request made, no file written"
+    exit 0
+  fi
+
+  require_cmd() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+      printf 'Error: %s is required.\n' "$1" >&2
+      exit 1
+    fi
+  }
+
+  require_cmd python3
+  if ! python3 --version >/dev/null 2>&1; then
+    printf '%s\n' "Error: python3 is present as an uninitialized stub (install Python 3)." >&2
+    exit 1
+  fi
+
+  if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
+    require_cmd curl
+  fi
+
+  read_key_from_tty() {
+    printf 'NormaHub API key: ' >&2
+    if stty -echo </dev/tty 2>/dev/null; then
+      ECHO_DISABLED=1
+    fi
+    if ! IFS= read -r NORMAHUB_KEY </dev/tty; then
+      restore_tty
+      printf '\n' >&2
+      return 1
+    fi
+    restore_tty
+    printf '\n' >&2
+    return 0
+  }
+
+  PROMPTED_FROM_TTY=0
+  NORMAHUB_KEY=""
+
+  if [ "$ACTION" = "install" ]; then
+    if [ -n "$KEY_FILE_ARG" ]; then
+      if [ ! -r "$KEY_FILE_ARG" ]; then
+        printf 'Error: cannot read API key file: %s\n' "$KEY_FILE_ARG" >&2
+        exit 1
+      fi
+      IFS= read -r NORMAHUB_KEY <"$KEY_FILE_ARG" || true
+      NORMAHUB_KEY=$(printf '%s' "$NORMAHUB_KEY" | tr -d '\r')
+    elif [ "$KEY_FROM_STDIN" -eq 1 ]; then
+      if ! IFS= read -r NORMAHUB_KEY; then
+        printf '%s\n' "Error: could not read the API key from stdin." >&2
+        exit 1
+      fi
+      NORMAHUB_KEY=$(printf '%s' "$NORMAHUB_KEY" | tr -d '\r')
+    elif [ -n "${NORMAHUB_API_KEY:-}" ]; then
+      NORMAHUB_KEY=$NORMAHUB_API_KEY
+    elif [ -t 0 ]; then
+      printf 'NormaHub API key: ' >&2
+      if stty -echo 2>/dev/null; then
+        ECHO_DISABLED=1
+      fi
+      if ! IFS= read -r NORMAHUB_KEY; then
+        restore_tty
+        printf '\n' >&2
+        printf '%s\n' "Error: could not read the API key from terminal." >&2
+        exit 1
+      fi
+      restore_tty
+      printf '\n' >&2
+      PROMPTED_FROM_TTY=1
+    else
+      # Supports piped key input (echo "$KEY" | ./install_claude.sh) AND
+      # interactive `curl ... | sh` where stdin reaches EOF after buffering main().
+      if IFS= read -r NORMAHUB_KEY; then
+        NORMAHUB_KEY=$(printf '%s' "$NORMAHUB_KEY" | tr -d '\r')
+      elif [ "${NORMAHUB_NO_TTY:-0}" != "1" ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+        if ! read_key_from_tty; then
+          printf '%s\n' "Error: could not read the API key from /dev/tty." >&2
+          printf '%s\n' "Set NORMAHUB_API_KEY or pass --api-key-stdin / --api-key-file." >&2
+          exit 1
+        fi
+        PROMPTED_FROM_TTY=1
+      else
+        printf '%s\n' "Error: could not read the API key from stdin." >&2
+        printf '%s\n' "Set NORMAHUB_API_KEY or run the script interactively." >&2
+        exit 1
+      fi
+    fi
+
+    if [ -z "$NORMAHUB_KEY" ]; then
+      printf '%s\n' "Error: API key cannot be empty." >&2
+      exit 1
+    fi
+
+    _nh_bad_bytes=$(printf '%s' "$NORMAHUB_KEY" | LC_ALL=C tr -d '\041-\176' | wc -c)
+    if [ "$_nh_bad_bytes" -ne 0 ]; then
+      printf '%s\n' "Error: API key contains whitespace or non-printable control characters." >&2
+      exit 2
+    fi
+  fi
+
+  if [ "$TOOL" = "auto" ]; then
+    if [ "$PROMPTED_FROM_TTY" -eq 1 ] && [ "${NORMAHUB_NO_TTY:-0}" != "1" ] && [ -r /dev/tty ]; then
+      _nh_found=""
+      for _nh_c in claude codex opencode; do
+        if command -v "$_nh_c" >/dev/null 2>&1; then
+          if [ -n "$_nh_found" ]; then
+            _nh_found="$_nh_found, $_nh_c"
+          else
+            _nh_found="$_nh_c"
+          fi
+        fi
+      done
+      if [ -n "$_nh_found" ]; then
+        printf 'Detected tools in PATH: %s\n' "$_nh_found" >&2
+      fi
+      printf 'Select tool to configure [all/claude/codex/opencode] (default: all): ' >&2
+      _nh_choice=""
+      IFS= read -r _nh_choice </dev/tty || true
+      _nh_choice=$(printf '%s' "$_nh_choice" | tr -d '\r' | tr '[:upper:]' '[:lower:]')
+      case $_nh_choice in
+        ""|all) TOOL="all" ;;
+        claude|codex|opencode) TOOL="$_nh_choice" ;;
+        *)
+          printf 'Error: invalid selection "%s".\n' "$_nh_choice" >&2
+          exit 2
+          ;;
+      esac
+    else
+      TOOL="all"
+    fi
+  fi
+
+  if [ -n "$MODEL" ] && [ "$TOOL" = "all" ]; then
+    if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
+      printf '%s\n' "Error: --model requires a specific --tool (claude, codex, or opencode)." >&2
+      exit 2
+    fi
+  fi
+
+  escape_curl_config() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+  }
+
+  if curl --retry-all-errors --version >/dev/null 2>&1; then
+    CURL_RETRY_ALL=1
+  fi
+
+  download_catalog() {
+    set -- --fail --silent --show-error --location \
+      --proto '=https' --proto-redir '=https' \
+      --connect-timeout 10 --max-time 60 --retry 3
+    if [ -n "$CURL_RETRY_ALL" ]; then
+      set -- "$@" --retry-all-errors
+    fi
+    curl "$@" "$API_URL" -o "$TMP_MODELS"
+  }
+
+  verify_api_key() {
+    TMP_VERIFY=$(mktemp "$_nh_tmp_dir/normahub-verify.XXXXXX")
+    _nh_code=$(
+      curl -sS -o "$TMP_VERIFY" -w '%{http_code}' \
+        --proto '=https' --proto-redir '=https' \
+        --connect-timeout 10 --max-time 15 \
+        --config - "$VERIFY_URL" <<EOF || true
+header = "Authorization: Bearer $(escape_curl_config "$NORMAHUB_KEY")"
+EOF
+    )
+    if [ -z "$_nh_code" ]; then
+      _nh_code="000"
+    fi
+    case $_nh_code in
+      200) return 0 ;;
+      401)
+        printf 'Error: API key rejected by NormaHub (HTTP 401 Unauthorized). Check %s\n' \
+          "$DASHBOARD_URL" >&2
+        return 1
+        ;;
+      402)
+        printf 'Error: NormaHub account balance or key spend limit depleted (HTTP 402). Top up at %s\n' \
+          "$DASHBOARD_URL" >&2
+        return 1
+        ;;
+      403)
+        printf 'Error: access forbidden for this API key (HTTP 403). Verify key scopes at %s\n' \
+          "$DASHBOARD_URL" >&2
+        return 1
+        ;;
+      429)
+        printf 'Error: rate or budget limit reached while verifying API key (HTTP 429). Check %s\n' \
+          "$DASHBOARD_URL" >&2
+        return 1
+        ;;
+      000)
+        printf 'Error: could not reach %s to verify API key (use --skip-verify or run check_normahub.sh).\n' \
+          "$VERIFY_URL" >&2
+        return 1
+        ;;
+      *)
+        printf 'Error: unexpected response HTTP %s while verifying API key at %s.\n' \
+          "$_nh_code" "$VERIFY_URL" >&2
+        return 1
+        ;;
+    esac
+  }
+
+  if [ "$ACTION" = "install" ] && [ "$SKIP_VERIFY" -eq 0 ]; then
+    verify_api_key
+  fi
+
+  if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
+    TMP_MODELS=$(mktemp "$_nh_tmp_dir/normahub-models.XXXXXX")
+    if ! download_catalog; then
+      printf 'Error: failed to download %s\n' "$API_URL" >&2
+      exit 1
+    fi
+  fi
+
+  if [ -n "$NORMAHUB_KEY" ]; then
+    TMP_KEY=$(mktemp "$_nh_tmp_dir/normahub-key.XXXXXX")
+    printf '%s' "$NORMAHUB_KEY" >"$TMP_KEY"
+  fi
+
+  NH_ACTION="$ACTION" \
+  NH_TOOL="$TOOL" \
+  NH_MODEL="$MODEL" \
+  NH_INLINE_KEY="$INLINE_KEY" \
+  NH_CATALOG_FILE="$TMP_MODELS" \
+  NH_KEY_FILE="$TMP_KEY" \
+  python3 - <<'__NORMAHUB_CONFIGURE_PY_EOF__'
+# __CONFIGURE_PY_PLACEHOLDER__
+__NORMAHUB_CONFIGURE_PY_EOF__
+
+  if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
+    printf 'Docs: %s | Restart your AI tool(s) to apply changes.\n' "$DOCS_URL"
+  fi
+}
+
+main "$@"

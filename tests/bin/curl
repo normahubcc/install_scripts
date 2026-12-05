@@ -2,12 +2,13 @@
 # Offline stand-in for curl used by tests/run.sh.
 #
 # Modes (CURL_MODE):
-#   ok    - succeeds, writes tests/fixtures/catalog.json to -o <file>
-#   old   - behaves like curl < 7.71: rejects --retry-all-errors
-#   fail  - transfer error (exit 7) but still prints the -w template, like curl
-#
-# Every invocation is appended to $CURL_LOG so tests can prove which arguments
-# (and therefore which secrets) were visible on the command line.
+#   ok      - healthy gateway, 200 on all endpoints, copies fixture JSON
+#   old     - rejects --retry-all-errors (exit 2) like curl < 7.71
+#   fail    - transfer failure (exit 7), writes 000 status
+#   401|402|403|429|500 - healthy /health & public catalog, returns CURL_MODE on auth request
+#   502_gw  - gateway down on every HTTP request (HTTP 502)
+#   badssl  - /health returns 200 with ssl_verify_result=1
+#   html    - public catalog returns captive portal HTML with HTTP 200
 set -eu
 
 LOG=${CURL_LOG:-/dev/null}
@@ -19,6 +20,7 @@ printf 'ARGV: %s\n' "$*" >>"$LOG"
 out=""
 fmt=""
 read_stdin_config=0
+target_url=""
 while [ $# -gt 0 ]; do
   case $1 in
     -o)
@@ -39,7 +41,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --retry-all-errors)
-      if [ "$MODE" = old ]; then
+      if [ "$MODE" = "old" ]; then
         printf '%s\n' "curl: option --retry-all-errors: is unknown" >&2
         exit 2
       fi
@@ -49,36 +51,90 @@ while [ $# -gt 0 ]; do
       printf '%s\n' "curl 8.5.0 (test double)"
       exit 0
       ;;
-    --*) shift ;;
+    --*)
+      shift
+      ;;
+    -*)
+      shift
+      ;;
     *)
+      target_url=$1
       shift
       ;;
   esac
 done
 
 if [ "$read_stdin_config" -eq 1 ]; then
-  # Never send it, but record it so tests can prove the header came via stdin.
   header=$(cat)
   printf 'STDIN: %s\n' "$header" >>"$LOG"
 fi
 
-if [ "$MODE" = fail ]; then
-  case $fmt in
-    *'|'*) printf '%s' '0.000|0.000|0.000|0.000|000' ;;
-    *) printf '%s' '000' ;;
-  esac
+emit_fmt() {
+  _code=$1
+  _ssl=${2:-0}
+  if [ -n "$fmt" ]; then
+    case $fmt in
+      *'|'*)
+        if [ "$_code" = "000" ]; then
+          printf '0.000|0.000|0.000|0.000|0.000|0|000'
+        else
+          printf '198.51.100.10|0.005|0.010|0.025|0.035|%s|%s' "$_ssl" "$_code"
+        fi
+        ;;
+      *)
+        printf '%s' "$_code"
+        ;;
+    esac
+  fi
+}
+
+if [ "$MODE" = "fail" ]; then
+  emit_fmt "000" "0"
   exit 7
 fi
 
-if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
-  cp "$FIXTURE" "$out"
+if [ "$MODE" = "502_gw" ]; then
+  if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
+    printf '{"error":"bad gateway"}\n' >"$out"
+  fi
+  emit_fmt "502" "0"
+  exit 0
 fi
 
-if [ -n "$fmt" ]; then
-  case $fmt in
-    *'|'*) printf '%s' '0.010|0.020|0.040|0.050|200' ;;
-    *) printf '%s' '200' ;;
-  esac
-fi
+http_code="200"
+ssl_verify="0"
 
+case $target_url in
+  */health)
+    if [ "$MODE" = "badssl" ]; then
+      ssl_verify="1"
+    fi
+    if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
+      printf '{"status":"operational"}\n' >"$out"
+    fi
+    ;;
+  */api/v1/public/models)
+    if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
+      if [ "$MODE" = "html" ]; then
+        printf '<html><body>Captive Portal Login</body></html>\n' >"$out"
+      else
+        cp "$FIXTURE" "$out"
+      fi
+    fi
+    ;;
+  *)
+    if [ "$read_stdin_config" -eq 1 ]; then
+      case $MODE in
+        401|402|403|429|500)
+          http_code="$MODE"
+          ;;
+      esac
+    fi
+    if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
+      cp "$FIXTURE" "$out"
+    fi
+    ;;
+esac
+
+emit_fmt "$http_code" "$ssl_verify"
 exit 0

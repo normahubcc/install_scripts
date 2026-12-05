@@ -7,6 +7,7 @@ on:
 jobs:
   review:
     name: AI Code Review
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -20,5 +21,5 @@ jobs:
         with:
           normahub_api_key: ${{ secrets.NORMAHUB_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          model: 'deepseek-v4.1-flash'
+          model: 'deepseek-v4.1-flash-1017'
           fail_on_critical: false
