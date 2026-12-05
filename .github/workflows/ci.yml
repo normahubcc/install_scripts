@@ -50,6 +50,7 @@ jobs:
           shellcheck --severity=style -s sh \
             src/unix/common.sh src/unix/doctor.sh \
             install.sh install_claude.sh install_codex.sh install_opencode.sh \
+            install_continue.sh install_roo.sh install_cline.sh install_cursor.sh \
             doctor.sh check_normahub.sh tests/run.sh tests/bin/curl
 
       - name: Run shell test suite under sh and bash
@@ -95,5 +96,9 @@ jobs:
           call install_claude.bat -Help
           call install_codex.bat -Help
           call install_opencode.bat -Help
+          call install_continue.bat -Help
+          call install_roo.bat -Help
+          call install_cline.bat -Help
+          call install_cursor.bat -Help
           call check_normahub.bat -Help
           python -m unittest discover -s tests -p "test_*.py" -v

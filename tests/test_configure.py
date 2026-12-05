@@ -134,7 +134,16 @@ class TestConfigureUnit(unittest.TestCase):
         )
 
         # Every .bat must wrap via -File with zero Invoke-Expression injection.
-        for bat in ("install_claude.bat", "install_codex.bat", "install_opencode.bat", "check_normahub.bat"):
+        for bat in (
+            "install_claude.bat",
+            "install_codex.bat",
+            "install_opencode.bat",
+            "install_continue.bat",
+            "install_roo.bat",
+            "install_cline.bat",
+            "install_cursor.bat",
+            "check_normahub.bat",
+        ):
             content = (ROOT / bat).read_text(encoding="utf-8")
             self.assertNotIn("Invoke-Expression", content)
             self.assertIn("-File ", content)
@@ -357,6 +366,90 @@ class TestConfigureUnit(unittest.TestCase):
             )
             self.assertFalse(changed)
             self.assertEqual(os.stat(plain).st_mode & 0o777, 0o600)
+
+    def test_ide_targets_continue_roo_cline_cursor_lifecycle(self) -> None:
+        catalog = json.loads((ROOT / "tests" / "fixtures" / "catalog.json").read_text())["models"]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            env_keys = ("HOME", "CONTINUE_GLOBAL_DIR", "NORMAHUB_PROFILES_DIR", "CLINE_DIR")
+            old_env = {k: os.environ.get(k) for k in env_keys}
+            os.environ["HOME"] = tmp
+            os.environ.pop("CONTINUE_GLOBAL_DIR", None)
+            os.environ.pop("NORMAHUB_PROFILES_DIR", None)
+            os.environ.pop("CLINE_DIR", None)
+            try:
+                (home / ".continue").mkdir()
+                orig_yaml = (
+                    "name: User Config\n"
+                    "schema: v1\n"
+                    "models:\n"
+                    "  - name: Local Ollama\n"
+                    "    provider: ollama\n"
+                    "    model: qwen2.5-coder\n"
+                )
+                (home / ".continue" / "config.yaml").write_text(orig_yaml, encoding="utf-8")
+                (home / ".cline" / "data").mkdir(parents=True)
+                orig_gs = '{"customSetting": "keep-me"}\n'
+                (home / ".cline" / "data" / "globalState.json").write_text(orig_gs, encoding="utf-8")
+
+                # Install IDE tools with inline special key & sync-models preservation
+                special_key = 'nr_hub_yaml_"\\line'
+                configure.configure_continue("install", special_key, catalog, "", True)
+                configure.configure_roo("install", special_key, catalog, "", False)
+                configure.configure_cline("install", special_key, catalog, "", True)
+                configure.configure_cursor("install", catalog, "")
+
+                cont_txt = (home / ".continue" / "config.yaml").read_text(encoding="utf-8")
+                self.assertIn("Local Ollama", cont_txt)
+                self.assertIn("model: gpt-6.2-sol", cont_txt)
+                self.assertNotIn("claude-opus-5-5", cont_txt)
+                self.assertEqual(configure._extract_continue_inline_key(cont_txt), special_key)
+
+                # Sync-models preserves inline key without api_key passed
+                configure.configure_continue("sync-models", "", catalog, "", False)
+                cont_sync = (home / ".continue" / "config.yaml").read_text(encoding="utf-8")
+                self.assertEqual(configure._extract_continue_inline_key(cont_sync), special_key)
+
+                roo_data = json.loads((home / ".normahub/profiles/roo-code-settings.json").read_text())
+                nh_roo = roo_data["providerProfiles"]["apiConfigs"]["NormaHub"]
+                self.assertEqual(nh_roo["openAiBaseUrl"], "https://api.normahub.cc/v1")
+                self.assertEqual(nh_roo["openAiModelId"], "gpt-6.2-sol")
+                self.assertEqual(nh_roo["openAiApiKey"], "${NORMAHUB_API_KEY}")
+
+                gs = json.loads((home / ".cline/data/globalState.json").read_text())
+                self.assertEqual(gs["customSetting"], "keep-me")
+                self.assertEqual(gs["openAiApiKey"], special_key)
+                self.assertEqual(gs["openAiBaseUrl"], "https://api.normahub.cc/v1")
+
+                cur = json.loads((home / ".normahub/profiles/cursor-normahub.json").read_text())
+                self.assertEqual(cur["overrideOpenAIBaseUrl"], "https://api.normahub.cc/v1")
+                self.assertNotIn(special_key, json.dumps(cur))
+
+                # Uninstall & restore
+                configure.configure_continue("uninstall", "", [], "", False)
+                configure.configure_roo("uninstall", "", [], "", False)
+                configure.configure_cline("uninstall", "", [], "", False)
+                configure.configure_cursor("uninstall", [], "")
+
+                self.assertNotIn("api.normahub.cc", (home / ".continue/config.yaml").read_text())
+                self.assertIn("Local Ollama", (home / ".continue/config.yaml").read_text())
+                self.assertFalse((home / ".normahub/profiles/roo-code-settings.json").exists())
+                self.assertFalse((home / ".normahub/profiles/cursor-normahub.json").exists())
+                self.assertEqual(
+                    json.loads((home / ".cline/data/globalState.json").read_text()),
+                    {"customSetting": "keep-me"},
+                )
+
+                configure.configure_continue("restore", "", [], "", False)
+                configure.configure_cline("restore", "", [], "", False)
+                self.assertEqual((home / ".continue/config.yaml").read_text(encoding="utf-8"), orig_yaml)
+                self.assertEqual((home / ".cline/data/globalState.json").read_text(encoding="utf-8"), orig_gs)
+            finally:
+                for k, v in old_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
     def test_build_script_check_is_clean(self) -> None:
         old_argv = sys.argv

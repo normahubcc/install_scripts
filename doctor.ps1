@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 NormaHub Windows Network, Gateway Health & Local Config Diagnostic Tool.
 #>
@@ -36,8 +36,8 @@ if ($Help) {
 Usage: doctor.ps1 [-Json] [-Help] [API_KEY]
 
 Checks DNS, proxy/TLS, /health, public catalog, API key authentication,
-and local AI tool configs (Claude Code, Codex CLI, OpenCode). Read-only.
-Prefer `$env:NORMAHUB_API_KEY over passing API_KEY as a CLI argument.
+and local AI tool configs (Claude, Codex, OpenCode, Continue, Roo, Cline, Cursor).
+Read-only: modifies no files. Prefer `$env:NORMAHUB_API_KEY over passing API_KEY as a CLI argument.
 Docs: $DocsUrl
 "@
     exit 0
@@ -75,10 +75,8 @@ function Write-Diag([string]$Text, [string]$Color = "Gray") {
     }
 }
 
-Write-Diag "====================================================================" Cyan
-Write-Diag "NormaHub Windows Network, API Gateway & Local Config Diagnostics" White
-Write-Diag "Host: $HostName | Gateway: $BaseUrl | Docs: $DocsUrl" Gray
-Write-Diag "====================================================================" Cyan
+Write-Diag "normahub / doctor  ($HostName · $BaseUrl)" White
+Write-Diag "------------------------------------------------------------------------" DarkGray
 
 function Get-HttpStatusCode($Err) {
     $ex = $Err.Exception
@@ -287,6 +285,53 @@ foreach ($name in @("opencode.json", "opencode.jsonc")) {
         }
     }
 }
+
+$contDir = if ($env:CONTINUE_GLOBAL_DIR) { $env:CONTINUE_GLOBAL_DIR } else { Join-Path $HOME ".continue" }
+$contCfg = Join-Path $contDir "config.yaml"
+if (Test-Path -LiteralPath $contCfg) {
+    try {
+        $contRaw = [IO.File]::ReadAllText($contCfg, [System.Text.Encoding]::UTF8)
+        foreach ($ln in ($contRaw -split "\r?\n")) {
+            $s = $ln.Trim()
+            if ($s.StartsWith("apiBase:") -and $s.ToLowerInvariant().Contains("normahub")) {
+                $val = $s.Substring(8).Trim().Trim('"', "'")
+                if (-not $val.TrimEnd("/").EndsWith("/v1")) {
+                    Add-Audit "FAIL" "${contCfg}: Continue apiBase must include /v1 (found $val)"
+                }
+            }
+        }
+    } catch {
+        Add-Audit "WARN" "${contCfg}: unreadable"
+    }
+}
+
+$profDir = if ($env:NORMAHUB_PROFILES_DIR) { $env:NORMAHUB_PROFILES_DIR } else { Join-Path (Join-Path $HOME ".normahub") "profiles" }
+foreach ($pname in @("roo-code-settings.json", "cline-openai-compatible.json", "cursor-normahub.json")) {
+    $pf = Join-Path $profDir $pname
+    if (Test-Path -LiteralPath $pf) {
+        try {
+            $null = ([IO.File]::ReadAllText($pf, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
+        } catch {
+            Add-Audit "WARN" "${pf}: invalid JSON or unreadable"
+        }
+    }
+}
+
+$clineGs = if ($env:CLINE_DIR) { Join-Path (Join-Path $env:CLINE_DIR "data") "globalState.json" } else { Join-Path (Join-Path (Join-Path $HOME ".cline") "data") "globalState.json" }
+if (Test-Path -LiteralPath $clineGs) {
+    try {
+        $cg = ([IO.File]::ReadAllText($clineGs, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
+        if ($cg.openAiBaseUrl) {
+            $cb = [string]$cg.openAiBaseUrl
+            if ($cb.ToLowerInvariant().Contains("normahub") -and -not $cb.TrimEnd("/").EndsWith("/v1")) {
+                Add-Audit "FAIL" "${clineGs}: openAiBaseUrl must include /v1 (found $cb)"
+            }
+        }
+    } catch {
+        Add-Audit "WARN" "${clineGs}: invalid JSON or unreadable"
+    }
+}
+
 if ($AuditItems.Count -eq 0) {
     Add-Audit "OK" "No local configuration issues detected"
 }
@@ -305,12 +350,12 @@ if ($Json) {
     } | ConvertTo-Json -Depth 10
 } else {
     Write-Diag ""
-    Write-Diag "--------------------------------------------------------------------" Cyan
+    Write-Diag "------------------------------------------------------------------------" DarkGray
     if ($Errors -eq 0) {
-        Write-Diag "Diagnostics PASSED ($Warnings warning(s))." Green
-        Write-Diag "Docs: $DocsUrl | Dashboard: $DashboardUrl" Gray
+        Write-Diag "PASS  $Warnings warning(s) · Connection to NormaHub is healthy." Green
+        Write-Diag "      Docs: $DocsUrl | VS Code: https://github.com/normahubcc/normahub-vscode-extension" Gray
     } else {
-        Write-Diag "Diagnostics FAILED with $Errors error(s) and $Warnings warning(s)." Red
+        Write-Diag "FAIL  $Errors error(s), $Warnings warning(s) · Resolve FAIL items above." Red
     }
 }
 

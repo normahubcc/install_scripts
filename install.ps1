@@ -9,7 +9,7 @@ verification, and clean --Uninstall / --Restore support.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("auto", "claude", "codex", "opencode", "all")]
+    [ValidateSet("auto", "claude", "codex", "opencode", "continue", "roo", "cline", "cursor", "all", "ide", "everything")]
     [string]$Tool = "auto",
     [string]$Model = "",
     [switch]$InlineKey,
@@ -39,13 +39,14 @@ $DashboardUrl = "https://normahub.cc/dashboard"
 
 function Show-Usage {
     @"
-Usage: install.ps1 [-Tool auto|claude|codex|opencode|all] [OPTIONS]
+Usage: install.ps1 [-Tool NAME] [OPTIONS]
 
 Configures AI coding tools for the NormaHub gateway ($DocsUrl).
 
-  -Tool NAME         target tool: claude, codex, opencode, or all (default: auto)
+  -Tool NAME         claude, codex, opencode, continue, roo, cline, cursor,
+                     all (CLI trio), ide (4 IDE targets), or everything (all 7).
   -Model ID          pin a specific default model ID from the live catalog
-  -InlineKey         store raw API key in Codex/OpenCode config (user-only ACL)
+  -InlineKey         store raw API key in tool config (user-only ACL)
                      instead of env_key / {env:NORMAHUB_API_KEY}
   -SyncModels        refresh model catalogs without prompting for an API key
   -SkipVerify        skip live API key verification before writing configs
@@ -74,8 +75,8 @@ if ($Uninstall) { $Action = "uninstall" }
 elseif ($Restore) { $Action = "restore" }
 elseif ($SyncModels) { $Action = "sync-models" }
 
-if ($Model -and ($Tool -eq "all" -or $Tool -eq "auto") -and ($Action -eq "install" -or $Action -eq "sync-models")) {
-    throw "-Model requires a specific -Tool (claude, codex, or opencode)."
+if ($Model -and ($Tool -in @("all", "auto", "ide", "everything")) -and ($Action -eq "install" -or $Action -eq "sync-models")) {
+    throw "-Model requires a specific -Tool (claude, codex, opencode, continue, roo, cline, or cursor)."
 }
 
 function Get-ClaudePaths {
@@ -119,25 +120,60 @@ function Get-OpenCodePaths {
     }
 }
 
+function Get-ContinuePaths {
+    $cDir = if ($env:CONTINUE_GLOBAL_DIR) { $env:CONTINUE_GLOBAL_DIR } else { Join-Path $HOME ".continue" }
+    return @{
+        Dir = $cDir
+        Config = Join-Path $cDir "config.yaml"
+        BackupDir = Join-Path $cDir ".normahub-backups"
+    }
+}
+
+function Get-ProfilesPaths {
+    $pDir = if ($env:NORMAHUB_PROFILES_DIR) { $env:NORMAHUB_PROFILES_DIR } else { Join-Path (Join-Path $HOME ".normahub") "profiles" }
+    return @{
+        Dir = $pDir
+        Roo = Join-Path $pDir "roo-code-settings.json"
+        Cline = Join-Path $pDir "cline-openai-compatible.json"
+        Cursor = Join-Path $pDir "cursor-normahub.json"
+        ClineGlobalState = if ($env:CLINE_DIR) { Join-Path (Join-Path $env:CLINE_DIR "data") "globalState.json" } else { Join-Path (Join-Path (Join-Path $HOME ".cline") "data") "globalState.json" }
+        BackupDir = Join-Path $pDir ".normahub-backups"
+    }
+}
+
 $ClaudePaths = Get-ClaudePaths
 $CodexPaths = Get-CodexPaths
 $OpenCodePaths = Get-OpenCodePaths
+$ContinuePaths = Get-ContinuePaths
+$ProfilesPaths = Get-ProfilesPaths
 
 if ($DryRun) {
     $dryTool = if ($Tool -eq "auto") { "all" } else { $Tool }
     $verb = if ($Action -eq "uninstall") { "remove NormaHub configuration from" } elseif ($Action -eq "restore") { "restore latest backup for" } else { "update" }
     Write-Host "dry-run: action=$Action tool=$dryTool inline_key=$([bool]$InlineKey)"
-    if ($dryTool -eq "claude" -or $dryTool -eq "all") {
+    if ($dryTool -in @("claude", "all", "everything")) {
         Write-Host "dry-run: would $verb Claude Code settings in $($ClaudePaths.Settings) and $($ClaudePaths.ClaudeJson)"
         if ($Action -eq "install" -or $Action -eq "sync-models") {
             Write-Host "dry-run: Claude catalog: $($ClaudePaths.Catalog)"
         }
     }
-    if ($dryTool -eq "codex" -or $dryTool -eq "all") {
+    if ($dryTool -in @("codex", "all", "everything")) {
         Write-Host "dry-run: would $verb Codex config in $($CodexPaths.Config) and $($CodexPaths.Catalog)"
     }
-    if ($dryTool -eq "opencode" -or $dryTool -eq "all") {
+    if ($dryTool -in @("opencode", "all", "everything")) {
         Write-Host "dry-run: would $verb OpenCode config in $($OpenCodePaths.Config)"
+    }
+    if ($dryTool -in @("continue", "ide", "everything")) {
+        Write-Host "dry-run: would $verb Continue config in $($ContinuePaths.Config)"
+    }
+    if ($dryTool -in @("roo", "ide", "everything")) {
+        Write-Host "dry-run: would $verb Roo Code profile in $($ProfilesPaths.Roo)"
+    }
+    if ($dryTool -in @("cline", "ide", "everything")) {
+        Write-Host "dry-run: would $verb Cline profile in $($ProfilesPaths.Cline)"
+    }
+    if ($dryTool -in @("cursor", "ide", "everything")) {
+        Write-Host "dry-run: would $verb Cursor reference manifest in $($ProfilesPaths.Cursor)"
     }
     Write-Host "dry-run: no network request made, no file written"
     exit 0
@@ -1191,6 +1227,311 @@ function Invoke-ConfigureOpenCode([string]$ActionName, [string]$Key, $Items, [st
     return $true
 }
 
+function Get-OpenAiChatPair($Items, [string]$RequestedModel, [string]$ToolLabel) {
+    $valid = New-Object System.Collections.Generic.List[object]
+    $seen = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($it in $Items) {
+        if (-not $it.id) { continue }
+        $id = ([string]$it.id).Trim()
+        if ([string]::IsNullOrEmpty($id) -or -not $seen.Add($id)) { continue }
+        if ((Test-MediaModel $id $it) -or -not (Test-SupportsEndpoint $it "/v1/chat/completions")) { continue }
+        $valid.Add($it) | Out-Null
+    }
+    if ($valid.Count -eq 0) { throw "NormaHub catalog contains no valid OpenAI-compatible models for $ToolLabel." }
+    $ids = @($valid | ForEach-Object { [string]$_.id })
+    if ($RequestedModel) {
+        if ($ids -notcontains $RequestedModel) { throw "Requested $ToolLabel model '$RequestedModel' is not available." }
+        $primaryId = $RequestedModel
+    } else {
+        $best = Get-BestModel $valid @("gpt-", "claude-sonnet-", "deepseek-", "gemini-")
+        $primaryId = if ($best) { $best } else { $ids[0] }
+    }
+    $fastPool = New-Object System.Collections.Generic.List[object]
+    foreach ($it in $valid) { if ([string]$it.id -ne $primaryId) { $fastPool.Add($it) | Out-Null } }
+    $fastBest = if ($fastPool.Count -gt 0) { Get-BestModel $fastPool @("deepseek-", "gemini-", "qwen", "glm-", "claude-fable-", "claude-haiku-") } else { $null }
+    $fastId = if ($fastBest) { $fastBest } elseif ($fastPool.Count -gt 0) { [string]$fastPool[0].id } else { $primaryId }
+    $primaryObj = $valid | Where-Object { [string]$_.id -eq $primaryId } | Select-Object -First 1
+    return @{ Primary = $primaryObj; PrimaryId = $primaryId; FastId = $fastId; All = $valid.ToArray() }
+}
+
+function ConvertTo-YamlDoubleQuoted([string]$Value) {
+    $s = $Value.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n').Replace("`t", '\t')
+    return '"' + $s + '"'
+}
+
+function Invoke-ConfigureContinue([string]$ActionName, [string]$Key, $Items, [string]$RequestedModel, [bool]$UseInline, [bool]$AllowMissingBackup = $false) {
+    $paths = $ContinuePaths
+    if ($ActionName -eq "restore") {
+        $restored = Restore-LatestBackup $paths.BackupDir @{ "config.yaml" = $paths.Config }
+        if ($restored.Count -eq 0) {
+            if ($AllowMissingBackup) { return $false }
+            throw "No Continue backups found in $($paths.BackupDir)"
+        }
+        foreach ($r in $restored) { Write-Host "  continue  restored   $r" }
+        return $true
+    }
+    $beginMark = "# BEGIN NORMAHUB CONTINUE"
+    $endMark = "# END NORMAHUB CONTINUE"
+    if ($ActionName -eq "uninstall") {
+        if (Test-Path -LiteralPath $paths.Config) {
+            $raw = [IO.File]::ReadAllText((Resolve-SafePath $paths.Config), [System.Text.Encoding]::UTF8)
+            if ($raw.Contains($beginMark)) {
+                $outLines = New-Object System.Collections.Generic.List[string]
+                $skip = $false
+                foreach ($line in ($raw -split "\r?\n")) {
+                    $t = $line.Trim()
+                    if ($t -eq $beginMark) { $skip = $true; continue }
+                    if ($t -eq $endMark -and $skip) { $skip = $false; continue }
+                    if (-not $skip) { $outLines.Add($line) | Out-Null }
+                }
+                $cleaned = ($outLines -join "`n").TrimEnd("`n") + "`n"
+                Write-WithBackup $paths.Config $cleaned $paths.BackupDir "config.yaml" -IsUninstall | Out-Null
+                Write-Host "  continue  removed    $($paths.Config)"
+            }
+        }
+        return $true
+    }
+
+    $pair = Get-OpenAiChatPair $Items $RequestedModel "Continue"
+    $existing = if (Test-Path -LiteralPath $paths.Config) { [IO.File]::ReadAllText((Resolve-SafePath $paths.Config), [System.Text.Encoding]::UTF8) } else { "" }
+    $preservedKey = ""
+    $inBlock = $false
+    foreach ($line in ($existing -split "\r?\n")) {
+        $t = $line.Trim()
+        if ($t -eq $beginMark) { $inBlock = $true; continue }
+        if ($t -eq $endMark) { $inBlock = $false; continue }
+        if ($inBlock -and $t -match '^apiKey\s*:\s*(.+)$') {
+            $kv = $Matches[1].Trim().Trim('"', "'")
+            if ($kv -and -not $kv.Contains("secrets.NORMAHUB_API_KEY")) { $preservedKey = $kv }
+        }
+    }
+    $inlineMode = $UseInline -or ($ActionName -eq "sync-models" -and $preservedKey -and -not $Key)
+    $effKey = if ($Key) { $Key } else { $preservedKey }
+    $keyExpr = if ($inlineMode -and $effKey) { ConvertTo-YamlDoubleQuoted $effKey } else { '${{ secrets.NORMAHUB_API_KEY }}' }
+
+    $block = @(
+        "  $beginMark",
+        "  - name: NormaHub ($($pair.PrimaryId))",
+        "    provider: openai",
+        "    model: $($pair.PrimaryId)",
+        "    apiBase: $OpenAiBaseUrl",
+        "    apiKey: $keyExpr",
+        "    roles:",
+        "      - chat",
+        "      - edit",
+        "      - apply"
+    )
+    if ($pair.FastId -ne $pair.PrimaryId) {
+        $block += @(
+            "  - name: NormaHub Fast ($($pair.FastId))",
+            "    provider: openai",
+            "    model: $($pair.FastId)",
+            "    apiBase: $OpenAiBaseUrl",
+            "    apiKey: $keyExpr",
+            "    roles:",
+            "      - autocomplete",
+            "      - summarize"
+        )
+    }
+    $block += "  $endMark"
+
+    $cleanLines = New-Object System.Collections.Generic.List[string]
+    $skip = $false
+    foreach ($line in ($existing -split "\r?\n")) {
+        $t = $line.Trim()
+        if ($t -eq $beginMark) { $skip = $true; continue }
+        if ($t -eq $endMark -and $skip) { $skip = $false; continue }
+        if (-not $skip) { $cleanLines.Add($line) | Out-Null }
+    }
+    $stripped = ($cleanLines -join "`n").TrimEnd()
+    if ([string]::IsNullOrWhiteSpace($stripped)) {
+        $rendered = (@("name: NormaHub Local Config", "version: 1.0.0", "schema: v1", "models:") + $block) -join "`n"
+    } else {
+        $finalLines = New-Object System.Collections.Generic.List[string]
+        $inserted = $false
+        foreach ($line in $cleanLines) {
+            if (-not $inserted -and $line -match '^models\s*:\s*(\[\s*\])?\s*$') {
+                $finalLines.Add("models:") | Out-Null
+                foreach ($b in $block) { $finalLines.Add($b) | Out-Null }
+                $inserted = $true
+            } else {
+                $finalLines.Add($line) | Out-Null
+            }
+        }
+        if (-not $inserted) {
+            $finalLines.Add("models:") | Out-Null
+            foreach ($b in $block) { $finalLines.Add($b) | Out-Null }
+        }
+        $rendered = ($finalLines -join "`n").TrimEnd()
+    }
+    New-Item -ItemType Directory -Force -Path $paths.Dir | Out-Null
+    Write-WithBackup $paths.Config ($rendered + "`n") $paths.BackupDir "config.yaml" | Out-Null
+    Write-Host "  continue  configured  model=$($pair.PrimaryId)  $($paths.Config)"
+    return $true
+}
+
+function Invoke-ConfigureRoo([string]$ActionName, [string]$Key, $Items, [string]$RequestedModel, [bool]$UseInline, [bool]$AllowMissingBackup = $false) {
+    $paths = $ProfilesPaths
+    if ($ActionName -eq "restore") {
+        $restored = Restore-LatestBackup $paths.BackupDir @{ "roo-code-settings.json" = $paths.Roo }
+        if ($restored.Count -eq 0) {
+            if ($AllowMissingBackup) { return $false }
+            throw "No Roo Code backups found in $($paths.BackupDir)"
+        }
+        foreach ($r in $restored) { Write-Host "  roo       restored   $r" }
+        return $true
+    }
+    if ($ActionName -eq "uninstall") {
+        if (Test-Path -LiteralPath $paths.Roo) {
+            $cfg = Load-JsonObject $paths.Roo
+            if ($cfg.ContainsKey("providerProfiles") -and $cfg.providerProfiles -is [hashtable]) {
+                $pp = $cfg.providerProfiles
+                if ($pp.ContainsKey("apiConfigs") -and $pp.apiConfigs -is [hashtable] -and $pp.apiConfigs.ContainsKey("NormaHub")) {
+                    $pp.apiConfigs.Remove("NormaHub")
+                    if ($pp["currentApiConfigName"] -eq "NormaHub") { $pp["currentApiConfigName"] = "" }
+                    if ($pp.apiConfigs.Count -eq 0) {
+                        Remove-Item -LiteralPath $paths.Roo -Force
+                    } else {
+                        Write-WithBackup $paths.Roo (($cfg | ConvertTo-Json -Depth 20) + "`n") $paths.BackupDir "roo-code-settings.json" -IsUninstall | Out-Null
+                    }
+                    Write-Host "  roo       removed    $($paths.Roo)"
+                }
+            }
+        }
+        return $true
+    }
+    $pair = Get-OpenAiChatPair $Items $RequestedModel "Roo Code"
+    $p = $pair.Primary
+    $data = Load-JsonObject $paths.Roo
+    if (-not $data.ContainsKey("providerProfiles") -or $data.providerProfiles -isnot [hashtable]) { $data["providerProfiles"] = @{} }
+    $ppObj = $data["providerProfiles"]
+    if (-not $ppObj.ContainsKey("apiConfigs") -or $ppObj.apiConfigs -isnot [hashtable]) { $ppObj["apiConfigs"] = @{} }
+    $existingKey = ""
+    if ($ppObj.apiConfigs.ContainsKey("NormaHub") -and $ppObj.apiConfigs["NormaHub"] -is [hashtable]) {
+        $rk = $ppObj.apiConfigs["NormaHub"]["openAiApiKey"]
+        if ($rk -is [string]) { $existingKey = $rk.Trim() }
+    }
+    $ph = '${NORMAHUB_API_KEY}'
+    $inlineMode = $UseInline -or ($ActionName -eq "sync-models" -and $existingKey -and $existingKey -ne $ph -and -not $Key)
+    $kv = if ($inlineMode) { if ($Key) { $Key } else { $existingKey } } else { $ph }
+    $ctx = if ($p.context_window -is [ValueType] -and $p.context_window -gt 0) { [long]$p.context_window } else { 128000 }
+    $out = if ($p.max_output_tokens -is [ValueType] -and $p.max_output_tokens -gt 0) { [long]$p.max_output_tokens } else { 65536 }
+    $vis = [bool]($p.capabilities -and $p.capabilities.vision -eq $true)
+    $ppObj.apiConfigs["NormaHub"] = @{
+        id = "normahub"
+        apiProvider = "openai"
+        openAiBaseUrl = $OpenAiBaseUrl
+        openAiApiKey = $kv
+        openAiModelId = $pair.PrimaryId
+        diffEnabled = $true
+        todoListEnabled = $true
+        openAiCustomModelInfo = @{ maxTokens = $out; contextWindow = $ctx; supportsImages = $vis; supportsPromptCache = $false }
+    }
+    if (-not $ppObj["currentApiConfigName"]) { $ppObj["currentApiConfigName"] = "NormaHub" }
+    New-Item -ItemType Directory -Force -Path $paths.Dir | Out-Null
+    Write-WithBackup $paths.Roo (($data | ConvertTo-Json -Depth 20) + "`n") $paths.BackupDir "roo-code-settings.json" | Out-Null
+    Write-Host "  roo       configured  model=$($pair.PrimaryId)  $($paths.Roo)"
+    return $true
+}
+
+function Invoke-ConfigureCline([string]$ActionName, [string]$Key, $Items, [string]$RequestedModel, [bool]$UseInline, [bool]$AllowMissingBackup = $false) {
+    $paths = $ProfilesPaths
+    if ($ActionName -eq "restore") {
+        $map = @{ "cline-openai-compatible.json" = $paths.Cline }
+        if (Test-Path -LiteralPath $paths.BackupDir) {
+            if (Get-ChildItem -LiteralPath $paths.BackupDir -Filter "cline-globalState.json.*.bak" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "*.pre-uninstall.bak" }) {
+                $map["cline-globalState.json"] = $paths.ClineGlobalState
+            }
+        }
+        $restored = Restore-LatestBackup $paths.BackupDir $map
+        if ($restored.Count -eq 0) {
+            if ($AllowMissingBackup) { return $false }
+            throw "No Cline backups found in $($paths.BackupDir)"
+        }
+        foreach ($r in $restored) { Write-Host "  cline     restored   $r" }
+        return $true
+    }
+    if ($ActionName -eq "uninstall") {
+        if (Test-Path -LiteralPath $paths.Cline) { Remove-Item -LiteralPath $paths.Cline -Force; Write-Host "  cline     removed    $($paths.Cline)" }
+        if (Test-Path -LiteralPath $paths.ClineGlobalState) {
+            $gs = Load-JsonObject $paths.ClineGlobalState
+            if (([string]$gs["openAiBaseUrl"]).ToLowerInvariant().Contains("normahub")) {
+                foreach ($rk in @("openAiBaseUrl", "openAiApiKey", "openAiModelId")) { $gs.Remove($rk) }
+                Write-WithBackup $paths.ClineGlobalState (($gs | ConvertTo-Json -Depth 20) + "`n") $paths.BackupDir "cline-globalState.json" -IsUninstall | Out-Null
+            }
+        }
+        return $true
+    }
+    $pair = Get-OpenAiChatPair $Items $RequestedModel "Cline"
+    $existing = Load-JsonObject $paths.Cline
+    $rk = if ($existing.ContainsKey("openAiApiKey") -and $existing["openAiApiKey"] -is [string]) { ([string]$existing["openAiApiKey"]).Trim() } else { "" }
+    $ph = '${NORMAHUB_API_KEY}'
+    $inlineMode = $UseInline -or ($ActionName -eq "sync-models" -and $rk -and $rk -ne $ph -and -not $Key)
+    $kv = if ($inlineMode) { if ($Key) { $Key } else { $rk } } else { $ph }
+    $rec = @($pair.All | Select-Object -First 12 | ForEach-Object { [string]$_.id })
+    $payload = [ordered]@{
+        apiProvider = "openai-compatible"
+        openAiBaseUrl = $OpenAiBaseUrl
+        openAiApiKey = $kv
+        openAiModelId = $pair.PrimaryId
+        planModeApiProvider = "openai-compatible"
+        actModeApiProvider = "openai-compatible"
+        recommendedModels = $rec
+        fastModel = $pair.FastId
+        docs = "https://normahub.cc/guides/cline"
+    }
+    New-Item -ItemType Directory -Force -Path $paths.Dir | Out-Null
+    Write-WithBackup $paths.Cline (($payload | ConvertTo-Json -Depth 15) + "`n") $paths.BackupDir "cline-openai-compatible.json" | Out-Null
+    if (Test-Path -LiteralPath $paths.ClineGlobalState) {
+        $gs = Load-JsonObject $paths.ClineGlobalState
+        $gs["apiProvider"] = "openai-compatible"
+        $gs["openAiBaseUrl"] = $OpenAiBaseUrl
+        $gs["openAiModelId"] = $pair.PrimaryId
+        $gs["planModeApiProvider"] = "openai-compatible"
+        $gs["actModeApiProvider"] = "openai-compatible"
+        if ($inlineMode -and $kv -ne $ph) { $gs["openAiApiKey"] = $kv }
+        Write-WithBackup $paths.ClineGlobalState (($gs | ConvertTo-Json -Depth 20) + "`n") $paths.BackupDir "cline-globalState.json" | Out-Null
+    }
+    Write-Host "  cline     configured  model=$($pair.PrimaryId)  $($paths.Cline)"
+    return $true
+}
+
+function Invoke-ConfigureCursor([string]$ActionName, $Items, [string]$RequestedModel, [bool]$AllowMissingBackup = $false) {
+    $paths = $ProfilesPaths
+    if ($ActionName -eq "restore") {
+        $restored = Restore-LatestBackup $paths.BackupDir @{ "cursor-normahub.json" = $paths.Cursor }
+        if ($restored.Count -eq 0) {
+            if ($AllowMissingBackup) { return $false }
+            throw "No Cursor backups found in $($paths.BackupDir)"
+        }
+        foreach ($r in $restored) { Write-Host "  cursor    restored   $r" }
+        return $true
+    }
+    if ($ActionName -eq "uninstall") {
+        if (Test-Path -LiteralPath $paths.Cursor) { Remove-Item -LiteralPath $paths.Cursor -Force; Write-Host "  cursor    removed    $($paths.Cursor)" }
+        return $true
+    }
+    $pair = Get-OpenAiChatPair $Items $RequestedModel "Cursor"
+    $rec = @($pair.All | Select-Object -First 12 | ForEach-Object { [string]$_.id })
+    $manifest = [ordered]@{
+        provider = "normahub"
+        overrideOpenAIBaseUrl = $OpenAiBaseUrl
+        defaultModel = $pair.PrimaryId
+        fastModel = $pair.FastId
+        recommendedModels = $rec
+        steps = @(
+            "Open Cursor Settings -> Models -> Enable OpenAI API Key and paste your key from https://normahub.cc/dashboard",
+            "Enable Override OpenAI Base URL and set $OpenAiBaseUrl",
+            "Add Model ID $($pair.PrimaryId) (and $($pair.FastId) for fast tasks), then click Verify"
+        )
+        docs = "https://normahub.cc/guides/cursor"
+    }
+    New-Item -ItemType Directory -Force -Path $paths.Dir | Out-Null
+    Write-WithBackup $paths.Cursor (($manifest | ConvertTo-Json -Depth 15) + "`n") $paths.BackupDir "cursor-normahub.json" | Out-Null
+    Write-Host "  cursor    configured  model=$($pair.PrimaryId)  $($paths.Cursor)"
+    return $true
+}
+
 $ApiKey = ""
 if ($Action -eq "install") {
     $ApiKey = Read-NormaHubApiKey
@@ -1204,8 +1545,8 @@ $SelectedTool = $Tool
 if ($SelectedTool -eq "auto") {
     $SelectedTool = "all"
 }
-if ($Model -and $SelectedTool -eq "all" -and ($Action -eq "install" -or $Action -eq "sync-models")) {
-    throw "-Model requires a specific -Tool (claude, codex, or opencode)."
+if ($Model -and ($SelectedTool -in @("all", "ide", "everything")) -and ($Action -eq "install" -or $Action -eq "sync-models")) {
+    throw "-Model requires a specific -Tool (claude, codex, opencode, continue, roo, cline, or cursor)."
 }
 
 $CatalogItems = @()
@@ -1213,7 +1554,15 @@ if ($Action -eq "install" -or $Action -eq "sync-models") {
     $CatalogItems = Get-LiveCatalogItems
 }
 
-$Targets = if ($SelectedTool -eq "all") { @("claude", "codex", "opencode") } else { @($SelectedTool) }
+$Targets = if ($SelectedTool -eq "all") {
+    @("claude", "codex", "opencode")
+} elseif ($SelectedTool -eq "ide") {
+    @("continue", "roo", "cline", "cursor")
+} elseif ($SelectedTool -eq "everything") {
+    @("claude", "codex", "opencode", "continue", "roo", "cline", "cursor")
+} else {
+    @($SelectedTool)
+}
 $AllowMissing = ($Targets.Count -gt 1)
 $RestoredAny = $false
 try {
@@ -1221,6 +1570,10 @@ try {
         if ($t -eq "claude") { $RestoredAny = (Invoke-ConfigureClaude $Action $ApiKey $CatalogItems $Model $AllowMissing) -or $RestoredAny }
         elseif ($t -eq "codex") { $RestoredAny = (Invoke-ConfigureCodex $Action $ApiKey $CatalogItems $Model ([bool]$InlineKey) $AllowMissing) -or $RestoredAny }
         elseif ($t -eq "opencode") { $RestoredAny = (Invoke-ConfigureOpenCode $Action $ApiKey $CatalogItems $Model ([bool]$InlineKey) $AllowMissing) -or $RestoredAny }
+        elseif ($t -eq "continue") { $RestoredAny = (Invoke-ConfigureContinue $Action $ApiKey $CatalogItems $Model ([bool]$InlineKey) $AllowMissing) -or $RestoredAny }
+        elseif ($t -eq "roo") { $RestoredAny = (Invoke-ConfigureRoo $Action $ApiKey $CatalogItems $Model ([bool]$InlineKey) $AllowMissing) -or $RestoredAny }
+        elseif ($t -eq "cline") { $RestoredAny = (Invoke-ConfigureCline $Action $ApiKey $CatalogItems $Model ([bool]$InlineKey) $AllowMissing) -or $RestoredAny }
+        elseif ($t -eq "cursor") { $RestoredAny = (Invoke-ConfigureCursor $Action $CatalogItems $Model $AllowMissing) -or $RestoredAny }
     }
     if ($Action -eq "restore" -and -not $RestoredAny) {
         throw "No backups found to restore."
@@ -1231,4 +1584,7 @@ try {
 
 if ($Action -eq "install" -or $Action -eq "sync-models") {
     Write-Host "Docs: $DocsUrl | Restart your AI tool(s) to apply changes."
+    if ($Targets | Where-Object { $_ -in @("continue", "roo", "cline", "cursor") }) {
+        Write-Host "Using VS Code? Native BYOK extension: https://github.com/normahubcc/normahub-vscode-extension"
+    }
 }

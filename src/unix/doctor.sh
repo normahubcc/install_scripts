@@ -31,7 +31,8 @@ main() {
       "Usage: doctor.sh [--help] [--json] [--no-color] [--api-key-stdin] [API_KEY]" \
       "" \
       "Checks DNS, proxy/TLS, gateway /health, public catalog, optional key auth," \
-      "and local AI tool configs (Claude Code, Codex CLI, OpenCode). Read-only." \
+      "and local AI tool configs (Claude, Codex, OpenCode, Continue, Roo, Cline, Cursor)." \
+      "Read-only: modifies no files." \
       "" \
       "  --api-key-stdin  read API key safely from stdin instead of NORMAHUB_API_KEY." \
       "  --json           emit redacted JSON summary to stdout." \
@@ -110,6 +111,7 @@ main() {
     C_RED=$(printf '\033[1;31m')
     C_YELLOW=$(printf '\033[1;33m')
     C_CYAN=$(printf '\033[1;36m')
+    C_DIM=$(printf '\033[2m')
     C_BOLD=$(printf '\033[1m')
     C_RESET=$(printf '\033[0m')
   else
@@ -117,6 +119,7 @@ main() {
     C_RED=""
     C_YELLOW=""
     C_CYAN=""
+    C_DIM=""
     C_BOLD=""
     C_RESET=""
   fi
@@ -164,10 +167,8 @@ main() {
     HAS_PYTHON=1
   fi
 
-  log_line "${C_CYAN}====================================================================${C_RESET}"
-  log_line "${C_BOLD}NormaHub Network, API Gateway & Local Config Diagnostics${C_RESET}"
-  log_line "Host: ${GATEWAY_HOST} | Gateway: ${BASE_URL} | Docs: ${DOCS_URL}"
-  log_line "${C_CYAN}====================================================================${C_RESET}"
+  log_line "${C_BOLD}normahub / doctor${C_RESET}  ${C_DIM}${GATEWAY_HOST} · ${BASE_URL}${C_RESET}"
+  log_line "${C_DIM}------------------------------------------------------------------------${C_RESET}"
 
   ERRORS=0
   WARNINGS=0
@@ -520,6 +521,53 @@ for name in ("opencode.json", "opencode.jsonc"):
         except Exception as exc:
             issues.append(("WARN", f"{oc_cfg}: invalid JSONC/JSON or unreadable ({exc})"))
 
+cont_env = os.environ.get("CONTINUE_GLOBAL_DIR", "").strip()
+cont_cfg = (Path(cont_env) if cont_env else (home / ".continue")) / "config.yaml"
+if os.path.lexists(cont_cfg):
+    try:
+        cmode = stat.S_IMODE(cont_cfg.stat().st_mode)
+        craw = cont_cfg.read_text(encoding="utf-8-sig")
+        for line in craw.splitlines():
+            s = line.strip()
+            if s.startswith("apiBase:") and "normahub" in s.lower():
+                val = s.split(":", 1)[1].strip().strip("\"'")
+                if not val.rstrip("/").endswith("/v1"):
+                    issues.append(("FAIL", f"{cont_cfg}: Continue apiBase must include /v1 (found {val})"))
+            if s.startswith("apiKey:") and "normahub" in craw.lower():
+                kval = s.split(":", 1)[1].strip()
+                if kval and "secrets.NORMAHUB_API_KEY" not in kval and (cmode & 0o077):
+                    issues.append(("WARN", f"{cont_cfg} contains inline apiKey with mode {oct(cmode)}; recommend 0o600"))
+    except Exception as exc:
+        issues.append(("WARN", f"{cont_cfg}: unreadable ({exc})"))
+
+prof_env = os.environ.get("NORMAHUB_PROFILES_DIR", "").strip()
+prof_dir = Path(prof_env) if prof_env else (home / ".normahub" / "profiles")
+for pname in ("roo-code-settings.json", "cline-openai-compatible.json", "cursor-normahub.json"):
+    pfile = prof_dir / pname
+    if os.path.lexists(pfile):
+        try:
+            pmode = stat.S_IMODE(pfile.stat().st_mode)
+            praw = pfile.read_text(encoding="utf-8-sig")
+            pdata = json.loads(praw)
+            if not isinstance(pdata, dict):
+                issues.append(("WARN", f"{pfile}: expected JSON object"))
+            if "nr_hub_" in praw and (pmode & 0o077):
+                issues.append(("WARN", f"{pfile} contains inline key with mode {oct(pmode)}; recommend 0o600"))
+        except Exception as exc:
+            issues.append(("WARN", f"{pfile}: invalid JSON or unreadable ({exc})"))
+
+cline_env = os.environ.get("CLINE_DIR", "").strip()
+cline_gs = (Path(cline_env) if cline_env else (home / ".cline")) / "data" / "globalState.json"
+if os.path.lexists(cline_gs):
+    try:
+        cdata = json.loads(cline_gs.read_text(encoding="utf-8-sig"))
+        if isinstance(cdata, dict):
+            cbase = str(cdata.get("openAiBaseUrl", ""))
+            if "normahub" in cbase.lower() and not cbase.rstrip("/").endswith("/v1"):
+                issues.append(("FAIL", f"{cline_gs}: openAiBaseUrl must include /v1 (found {cbase})"))
+    except Exception as exc:
+        issues.append(("WARN", f"{cline_gs}: invalid JSON or unreadable ({exc})"))
+
 if not issues:
     print("OK\tNo local configuration issues detected")
 else:
@@ -613,12 +661,12 @@ PY
     fi
   else
     log_line ""
-    log_line "${C_CYAN}--------------------------------------------------------------------${C_RESET}"
+    log_line "${C_DIM}------------------------------------------------------------------------${C_RESET}"
     if [ "$ERRORS" -eq 0 ]; then
-      log_line "${C_GREEN}Diagnostics PASSED (${WARNINGS} warning(s)). Connection to NormaHub is healthy.${C_RESET}"
-      log_line "Docs: ${DOCS_URL} | Dashboard: ${DASHBOARD_URL}"
+      log_line "${C_GREEN}PASS${C_RESET}  ${WARNINGS} warning(s) · Connection to NormaHub is healthy."
+      log_line "      Docs: ${DOCS_URL} | VS Code: https://github.com/normahubcc/normahub-vscode-extension"
     else
-      log_line "${C_RED}Diagnostics FAILED with ${ERRORS} error(s) and ${WARNINGS} warning(s).${C_RESET}"
+      log_line "${C_RED}FAIL${C_RESET}  ${ERRORS} error(s), ${WARNINGS} warning(s) · Resolve FAIL items above."
     fi
   fi
 

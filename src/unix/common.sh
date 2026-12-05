@@ -27,7 +27,7 @@ main() {
 
   usage() {
     if [ "$DEFAULT_TOOL" = "auto" ]; then
-      printf '%s\n' "Usage: ${INSTALL_SCRIPT_NAME} [--tool claude|codex|opencode|all] [OPTIONS]"
+      printf '%s\n' "Usage: ${INSTALL_SCRIPT_NAME} [--tool NAME] [OPTIONS]"
     else
       printf '%s\n' "Usage: ${INSTALL_SCRIPT_NAME} [OPTIONS]"
     fi
@@ -37,12 +37,12 @@ main() {
       ""
     if [ "$DEFAULT_TOOL" = "auto" ]; then
       printf '%s\n' \
-        "  --tool NAME         target tool: claude, codex, opencode, or all."
+        "  --tool NAME         claude, codex, opencode, continue, roo, cline, cursor," \
+        "                      all (CLI trio), ide (4 IDE targets), or everything (all 7)."
     fi
     printf '%s\n' \
       "  --model ID          pin a specific default model ID from the live catalog." \
-      "  --inline-key        store raw API key in Codex/OpenCode config (mode 600)" \
-      "                      instead of referencing {env:NORMAHUB_API_KEY} / env_key." \
+      "  --inline-key        store raw API key in tool config (mode 600) instead of env ref." \
       "  --sync-models       refresh model catalogs without prompting for an API key." \
       "  --skip-verify       skip live API key verification before writing configs." \
       "  --api-key-stdin     read the API key strictly from stdin (for CI pipelines)." \
@@ -167,9 +167,9 @@ main() {
   trap 'exit 129' HUP
 
   case $TOOL in
-    auto|claude|codex|opencode|all) ;;
+    auto|claude|codex|opencode|continue|roo|cline|cursor|all|ide|everything) ;;
     *)
-      printf 'Error: invalid --tool "%s" (expected claude, codex, opencode, or all).\n' "$TOOL" >&2
+      printf 'Error: invalid --tool "%s" (expected claude, codex, opencode, continue, roo, cline, cursor, all, ide, or everything).\n' "$TOOL" >&2
       exit 2
       ;;
   esac
@@ -179,11 +179,15 @@ main() {
     exit 2
   fi
 
-  if [ -n "$MODEL" ] && { [ "$TOOL" = "all" ] || [ "$TOOL" = "auto" ]; }; then
-    if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
-      printf '%s\n' "Error: --model requires a specific --tool (claude, codex, or opencode)." >&2
-      exit 2
-    fi
+  if [ -n "$MODEL" ]; then
+    case $TOOL in
+      all|auto|ide|everything)
+        if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
+          printf '%s\n' "Error: --model requires a specific --tool (claude, codex, opencode, continue, roo, cline, or cursor)." >&2
+          exit 2
+        fi
+        ;;
+    esac
   fi
 
   _nh_tmp_dir=${TMPDIR:-/tmp}
@@ -210,6 +214,10 @@ main() {
   if [ -e "${opencode_dir%/}/opencode.jsonc" ] && [ ! -e "$opencode_file" ]; then
     opencode_file="${opencode_dir%/}/opencode.jsonc"
   fi
+  continue_dir=${CONTINUE_GLOBAL_DIR:-${_nh_home:+${_nh_home%/}/.continue}}
+  continue_dir=${continue_dir:-"<HOME>/.continue"}
+  profiles_dir=${NORMAHUB_PROFILES_DIR:-${_nh_home:+${_nh_home%/}/.normahub/profiles}}
+  profiles_dir=${profiles_dir:-"<HOME>/.normahub/profiles"}
 
   if [ "$DRY_RUN" -eq 1 ]; then
     _nh_dry_tools=$TOOL
@@ -223,7 +231,7 @@ main() {
     esac
     printf 'dry-run: action=%s tool=%s inline_key=%s\n' "$ACTION" "$_nh_dry_tools" "$INLINE_KEY"
     case $_nh_dry_tools in
-      claude|all)
+      claude|all|everything)
         printf 'dry-run: would %s Claude Code settings in %s and %s\n' \
           "$_nh_verb" "${claude_dir%/}/settings.json" "$claude_json"
         if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
@@ -232,14 +240,34 @@ main() {
         ;;
     esac
     case $_nh_dry_tools in
-      codex|all)
+      codex|all|everything)
         printf 'dry-run: would %s Codex config in %s and %s\n' \
           "$_nh_verb" "${codex_dir%/}/config.toml" "${codex_dir%/}/normahub-models.json"
         ;;
     esac
     case $_nh_dry_tools in
-      opencode|all)
+      opencode|all|everything)
         printf 'dry-run: would %s OpenCode config in %s\n' "$_nh_verb" "$opencode_file"
+        ;;
+    esac
+    case $_nh_dry_tools in
+      continue|ide|everything)
+        printf 'dry-run: would %s Continue config in %s\n' "$_nh_verb" "${continue_dir%/}/config.yaml"
+        ;;
+    esac
+    case $_nh_dry_tools in
+      roo|ide|everything)
+        printf 'dry-run: would %s Roo Code profile in %s\n' "$_nh_verb" "${profiles_dir%/}/roo-code-settings.json"
+        ;;
+    esac
+    case $_nh_dry_tools in
+      cline|ide|everything)
+        printf 'dry-run: would %s Cline profile in %s\n' "$_nh_verb" "${profiles_dir%/}/cline-openai-compatible.json"
+        ;;
+    esac
+    case $_nh_dry_tools in
+      cursor|ide|everything)
+        printf 'dry-run: would %s Cursor reference manifest in %s\n' "$_nh_verb" "${profiles_dir%/}/cursor-normahub.json"
         ;;
     esac
     printf '%s\n' "dry-run: no network request made, no file written"
@@ -349,7 +377,7 @@ main() {
   if [ "$TOOL" = "auto" ]; then
     if [ "$PROMPTED_FROM_TTY" -eq 1 ] && [ "${NORMAHUB_NO_TTY:-0}" != "1" ] && [ -r /dev/tty ]; then
       _nh_found=""
-      for _nh_c in claude codex opencode; do
+      for _nh_c in claude codex opencode code cursor; do
         if command -v "$_nh_c" >/dev/null 2>&1; then
           if [ -n "$_nh_found" ]; then
             _nh_found="$_nh_found, $_nh_c"
@@ -361,13 +389,13 @@ main() {
       if [ -n "$_nh_found" ]; then
         printf 'Detected tools in PATH: %s\n' "$_nh_found" >&2
       fi
-      printf 'Select tool to configure [all/claude/codex/opencode] (default: all): ' >&2
+      printf 'Select target [all/claude/codex/opencode/ide/everything] (default: all): ' >&2
       _nh_choice=""
       IFS= read -r _nh_choice </dev/tty || true
       _nh_choice=$(printf '%s' "$_nh_choice" | tr -d '\r' | tr '[:upper:]' '[:lower:]')
       case $_nh_choice in
         ""|all) TOOL="all" ;;
-        claude|codex|opencode) TOOL="$_nh_choice" ;;
+        claude|codex|opencode|continue|roo|cline|cursor|ide|everything) TOOL="$_nh_choice" ;;
         *)
           printf 'Error: invalid selection "%s".\n' "$_nh_choice" >&2
           exit 2
@@ -378,11 +406,15 @@ main() {
     fi
   fi
 
-  if [ -n "$MODEL" ] && [ "$TOOL" = "all" ]; then
-    if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
-      printf '%s\n' "Error: --model requires a specific --tool (claude, codex, or opencode)." >&2
-      exit 2
-    fi
+  if [ -n "$MODEL" ]; then
+    case $TOOL in
+      all|auto|ide|everything)
+        if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
+          printf '%s\n' "Error: --model requires a specific --tool (claude, codex, opencode, continue, roo, cline, or cursor)." >&2
+          exit 2
+        fi
+        ;;
+    esac
   fi
 
   escape_curl_config() {

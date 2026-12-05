@@ -13,10 +13,14 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC_UNIX = ROOT / "src" / "unix"
 
 INSTALL_TARGETS = (
-    ("install.sh", "auto", "Unified installer for Claude Code, Codex CLI, and OpenCode."),
+    ("install.sh", "auto", "Unified installer for Claude Code, Codex CLI, OpenCode, and IDE tools."),
     ("install_claude.sh", "claude", "Configure Claude Code to use the NormaHub gateway."),
     ("install_codex.sh", "codex", "Configure OpenAI Codex CLI to use the NormaHub gateway."),
     ("install_opencode.sh", "opencode", "Configure OpenCode to use the NormaHub gateway."),
+    ("install_continue.sh", "continue", "Configure Continue (~/.continue/config.yaml) for NormaHub."),
+    ("install_roo.sh", "roo", "Write a Roo Code import profile for the NormaHub gateway."),
+    ("install_cline.sh", "cline", "Configure Cline OpenAI-compatible provider for NormaHub."),
+    ("install_cursor.sh", "cursor", "Write a Cursor reference setup manifest for NormaHub."),
 )
 
 DOCTOR_TARGETS = (
@@ -29,6 +33,10 @@ CHECKSUM_FILES = (
     "install_claude.sh",
     "install_codex.sh",
     "install_opencode.sh",
+    "install_continue.sh",
+    "install_roo.sh",
+    "install_cline.sh",
+    "install_cursor.sh",
     "doctor.sh",
     "check_normahub.sh",
     "install.ps1",
@@ -36,6 +44,10 @@ CHECKSUM_FILES = (
     "install_claude.bat",
     "install_codex.bat",
     "install_opencode.bat",
+    "install_continue.bat",
+    "install_roo.bat",
+    "install_cline.bat",
+    "install_cursor.bat",
     "check_normahub.bat",
 )
 

@@ -34,7 +34,7 @@ main() {
 
   usage() {
     if [ "$DEFAULT_TOOL" = "auto" ]; then
-      printf '%s\n' "Usage: ${INSTALL_SCRIPT_NAME} [--tool claude|codex|opencode|all] [OPTIONS]"
+      printf '%s\n' "Usage: ${INSTALL_SCRIPT_NAME} [--tool NAME] [OPTIONS]"
     else
       printf '%s\n' "Usage: ${INSTALL_SCRIPT_NAME} [OPTIONS]"
     fi
@@ -44,12 +44,12 @@ main() {
       ""
     if [ "$DEFAULT_TOOL" = "auto" ]; then
       printf '%s\n' \
-        "  --tool NAME         target tool: claude, codex, opencode, or all."
+        "  --tool NAME         claude, codex, opencode, continue, roo, cline, cursor," \
+        "                      all (CLI trio), ide (4 IDE targets), or everything (all 7)."
     fi
     printf '%s\n' \
       "  --model ID          pin a specific default model ID from the live catalog." \
-      "  --inline-key        store raw API key in Codex/OpenCode config (mode 600)" \
-      "                      instead of referencing {env:NORMAHUB_API_KEY} / env_key." \
+      "  --inline-key        store raw API key in tool config (mode 600) instead of env ref." \
       "  --sync-models       refresh model catalogs without prompting for an API key." \
       "  --skip-verify       skip live API key verification before writing configs." \
       "  --api-key-stdin     read the API key strictly from stdin (for CI pipelines)." \
@@ -174,9 +174,9 @@ main() {
   trap 'exit 129' HUP
 
   case $TOOL in
-    auto|claude|codex|opencode|all) ;;
+    auto|claude|codex|opencode|continue|roo|cline|cursor|all|ide|everything) ;;
     *)
-      printf 'Error: invalid --tool "%s" (expected claude, codex, opencode, or all).\n' "$TOOL" >&2
+      printf 'Error: invalid --tool "%s" (expected claude, codex, opencode, continue, roo, cline, cursor, all, ide, or everything).\n' "$TOOL" >&2
       exit 2
       ;;
   esac
@@ -186,11 +186,15 @@ main() {
     exit 2
   fi
 
-  if [ -n "$MODEL" ] && { [ "$TOOL" = "all" ] || [ "$TOOL" = "auto" ]; }; then
-    if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
-      printf '%s\n' "Error: --model requires a specific --tool (claude, codex, or opencode)." >&2
-      exit 2
-    fi
+  if [ -n "$MODEL" ]; then
+    case $TOOL in
+      all|auto|ide|everything)
+        if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
+          printf '%s\n' "Error: --model requires a specific --tool (claude, codex, opencode, continue, roo, cline, or cursor)." >&2
+          exit 2
+        fi
+        ;;
+    esac
   fi
 
   _nh_tmp_dir=${TMPDIR:-/tmp}
@@ -217,6 +221,10 @@ main() {
   if [ -e "${opencode_dir%/}/opencode.jsonc" ] && [ ! -e "$opencode_file" ]; then
     opencode_file="${opencode_dir%/}/opencode.jsonc"
   fi
+  continue_dir=${CONTINUE_GLOBAL_DIR:-${_nh_home:+${_nh_home%/}/.continue}}
+  continue_dir=${continue_dir:-"<HOME>/.continue"}
+  profiles_dir=${NORMAHUB_PROFILES_DIR:-${_nh_home:+${_nh_home%/}/.normahub/profiles}}
+  profiles_dir=${profiles_dir:-"<HOME>/.normahub/profiles"}
 
   if [ "$DRY_RUN" -eq 1 ]; then
     _nh_dry_tools=$TOOL
@@ -230,7 +238,7 @@ main() {
     esac
     printf 'dry-run: action=%s tool=%s inline_key=%s\n' "$ACTION" "$_nh_dry_tools" "$INLINE_KEY"
     case $_nh_dry_tools in
-      claude|all)
+      claude|all|everything)
         printf 'dry-run: would %s Claude Code settings in %s and %s\n' \
           "$_nh_verb" "${claude_dir%/}/settings.json" "$claude_json"
         if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
@@ -239,14 +247,34 @@ main() {
         ;;
     esac
     case $_nh_dry_tools in
-      codex|all)
+      codex|all|everything)
         printf 'dry-run: would %s Codex config in %s and %s\n' \
           "$_nh_verb" "${codex_dir%/}/config.toml" "${codex_dir%/}/normahub-models.json"
         ;;
     esac
     case $_nh_dry_tools in
-      opencode|all)
+      opencode|all|everything)
         printf 'dry-run: would %s OpenCode config in %s\n' "$_nh_verb" "$opencode_file"
+        ;;
+    esac
+    case $_nh_dry_tools in
+      continue|ide|everything)
+        printf 'dry-run: would %s Continue config in %s\n' "$_nh_verb" "${continue_dir%/}/config.yaml"
+        ;;
+    esac
+    case $_nh_dry_tools in
+      roo|ide|everything)
+        printf 'dry-run: would %s Roo Code profile in %s\n' "$_nh_verb" "${profiles_dir%/}/roo-code-settings.json"
+        ;;
+    esac
+    case $_nh_dry_tools in
+      cline|ide|everything)
+        printf 'dry-run: would %s Cline profile in %s\n' "$_nh_verb" "${profiles_dir%/}/cline-openai-compatible.json"
+        ;;
+    esac
+    case $_nh_dry_tools in
+      cursor|ide|everything)
+        printf 'dry-run: would %s Cursor reference manifest in %s\n' "$_nh_verb" "${profiles_dir%/}/cursor-normahub.json"
         ;;
     esac
     printf '%s\n' "dry-run: no network request made, no file written"
@@ -356,7 +384,7 @@ main() {
   if [ "$TOOL" = "auto" ]; then
     if [ "$PROMPTED_FROM_TTY" -eq 1 ] && [ "${NORMAHUB_NO_TTY:-0}" != "1" ] && [ -r /dev/tty ]; then
       _nh_found=""
-      for _nh_c in claude codex opencode; do
+      for _nh_c in claude codex opencode code cursor; do
         if command -v "$_nh_c" >/dev/null 2>&1; then
           if [ -n "$_nh_found" ]; then
             _nh_found="$_nh_found, $_nh_c"
@@ -368,13 +396,13 @@ main() {
       if [ -n "$_nh_found" ]; then
         printf 'Detected tools in PATH: %s\n' "$_nh_found" >&2
       fi
-      printf 'Select tool to configure [all/claude/codex/opencode] (default: all): ' >&2
+      printf 'Select target [all/claude/codex/opencode/ide/everything] (default: all): ' >&2
       _nh_choice=""
       IFS= read -r _nh_choice </dev/tty || true
       _nh_choice=$(printf '%s' "$_nh_choice" | tr -d '\r' | tr '[:upper:]' '[:lower:]')
       case $_nh_choice in
         ""|all) TOOL="all" ;;
-        claude|codex|opencode) TOOL="$_nh_choice" ;;
+        claude|codex|opencode|continue|roo|cline|cursor|ide|everything) TOOL="$_nh_choice" ;;
         *)
           printf 'Error: invalid selection "%s".\n' "$_nh_choice" >&2
           exit 2
@@ -385,11 +413,15 @@ main() {
     fi
   fi
 
-  if [ -n "$MODEL" ] && [ "$TOOL" = "all" ]; then
-    if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
-      printf '%s\n' "Error: --model requires a specific --tool (claude, codex, or opencode)." >&2
-      exit 2
-    fi
+  if [ -n "$MODEL" ]; then
+    case $TOOL in
+      all|auto|ide|everything)
+        if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
+          printf '%s\n' "Error: --model requires a specific --tool (claude, codex, opencode, continue, roo, cline, or cursor)." >&2
+          exit 2
+        fi
+        ;;
+    esac
   fi
 
   escape_curl_config() {
@@ -631,6 +663,13 @@ def model_supports_responses(item: dict[str, Any]) -> bool:
     return not eps or "/v1/responses" in eps
 
 
+def model_supports_openai_chat(item: dict[str, Any]) -> bool:
+    eps = model_endpoints(item)
+    if not eps:
+        return True
+    return "/v1/chat/completions" in eps
+
+
 def model_supports_text_chat(item: dict[str, Any]) -> bool:
     eps = model_endpoints(item)
     if not eps:
@@ -644,6 +683,18 @@ def model_supports_text_chat(item: dict[str, Any]) -> bool:
 def model_supports_vision(item: dict[str, Any]) -> bool:
     caps = item.get("capabilities")
     return isinstance(caps, dict) and caps.get("vision") is True
+
+
+def _extract_output_tokens(item: dict[str, Any], default: int = 65536) -> int:
+    limits = item.get("limits") if isinstance(item.get("limits"), dict) else {}
+    for candidate in (
+        item.get("max_output_tokens"),
+        item.get("output_tokens"),
+        limits.get("output"),
+    ):
+        if isinstance(candidate, int) and not isinstance(candidate, bool) and candidate > 0:
+            return candidate
+    return default
 
 
 def _version_tuple(model_id: str) -> tuple[tuple[int, ...], int]:
@@ -2107,6 +2158,792 @@ def configure_opencode(
     return True
 
 
+CLI_TOOLS = ("claude", "codex", "opencode")
+IDE_TOOLS = ("continue", "roo", "cline", "cursor")
+ALL_KNOWN_TOOLS = CLI_TOOLS + IDE_TOOLS
+
+CONTINUE_BEGIN = "# BEGIN NORMAHUB CONTINUE"
+CONTINUE_END = "# END NORMAHUB CONTINUE"
+
+
+def expand_tools(tool_arg: str) -> list[str]:
+    if tool_arg == "all":
+        return list(CLI_TOOLS)
+    if tool_arg == "ide":
+        return list(IDE_TOOLS)
+    if tool_arg == "everything":
+        return list(ALL_KNOWN_TOOLS)
+    return [tool_arg]
+
+
+def _cli_ansi_enabled() -> bool:
+    if os.environ.get("NO_COLOR") or os.environ.get("NH_NO_COLOR") == "1":
+        return False
+    if os.environ.get("TERM", "") == "dumb":
+        return False
+    try:
+        return sys.stdout.isatty()
+    except Exception:
+        return False
+
+
+def _fmt(code: str, text: str) -> str:
+    if not _cli_ansi_enabled():
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _emit_step(
+    summary_rows: list[tuple[str, str, str, str]] | None,
+    tool: str,
+    status: str,
+    detail: str,
+    target: str,
+    fallback_line: str,
+) -> None:
+    if summary_rows is not None:
+        summary_rows.append((tool, status, detail, target))
+    else:
+        print(fallback_line)
+
+
+def _render_setup_summary(
+    action: str,
+    rows: list[tuple[str, str, str, str]],
+    tools: list[str],
+    api_url: str,
+) -> None:
+    if not rows:
+        return
+    print(f"{_fmt('1', 'normahub / setup')}  {_fmt('2', f'gateway={api_url}  action={action}')}")
+    print(_fmt("2", "-" * 72))
+    for tool, status, detail, target in rows:
+        status_pad = f"{status:<11}"
+        if status == "configured":
+            status_col = _fmt("32", status_pad)
+        elif status in ("removed", "restored"):
+            status_col = _fmt("33", status_pad)
+        else:
+            status_col = status_pad
+        print(f"  {tool:<9}  {status_col}  {detail:<28}  {target}")
+    print(_fmt("2", "-" * 72))
+    if action in ("install", "sync-models") and any(t in IDE_TOOLS for t in tools):
+        print(
+            "  vscode     native BYOK extension -> "
+            "https://github.com/normahubcc/normahub-vscode-extension"
+        )
+
+
+def _collect_openai_chat_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    collected: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        model_id = item.get("id")
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        mid = model_id.strip()
+        if mid in seen:
+            continue
+        if is_media_model(mid, item) or not model_supports_openai_chat(item):
+            continue
+        seen.add(mid)
+        collected.append({"id": mid, **item})
+    return collected
+
+
+def _pick_openai_primary_and_fast(
+    chat_items: list[dict[str, Any]],
+    requested_model: str,
+    tool_label: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    by_id = {str(it["id"]): it for it in chat_items}
+    if requested_model:
+        if requested_model not in by_id:
+            raise ConfigError(
+                f"Error: requested {tool_label} model '{requested_model}' is not available."
+            )
+        primary_id = requested_model
+    else:
+        primary_id = (
+            pick_best_model(chat_items, ("gpt-", "claude-sonnet-", "deepseek-", "gemini-"))
+            or chat_items[0]["id"]
+        )
+    fast_pool = [it for it in chat_items if it["id"] != primary_id]
+    fast_id = (
+        pick_best_model(
+            fast_pool,
+            ("deepseek-", "gemini-", "qwen", "glm-", "claude-fable-", "claude-haiku-"),
+        )
+        or (fast_pool[0]["id"] if fast_pool else primary_id)
+    )
+    return by_id[primary_id], by_id[fast_id]
+
+
+def _continue_paths() -> tuple[Path, Path, Path]:
+    c_env = os.environ.get("CONTINUE_GLOBAL_DIR", "").strip()
+    c_dir = Path(c_env) if c_env else (_require_home("Continue", "CONTINUE_GLOBAL_DIR") / ".continue")
+    return c_dir, c_dir / "config.yaml", c_dir / ".normahub-backups"
+
+
+def _profiles_paths() -> tuple[Path, Path]:
+    p_env = os.environ.get("NORMAHUB_PROFILES_DIR", "").strip()
+    p_dir = (
+        Path(p_env)
+        if p_env
+        else (_require_home("IDE profiles", "NORMAHUB_PROFILES_DIR") / ".normahub" / "profiles")
+    )
+    return p_dir, p_dir / ".normahub-backups"
+
+
+def _cline_global_state_path() -> Path | None:
+    c_env = os.environ.get("CLINE_DIR", "").strip()
+    if c_env:
+        return Path(c_env) / "data" / "globalState.json"
+    home = _home_path()
+    return (home / ".cline" / "data" / "globalState.json") if home is not None else None
+
+
+def _yaml_dq(value: str) -> str:
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+    return f'"{escaped}"'
+
+
+def _unescape_yaml_dq(raw: str) -> str:
+    out: list[str] = []
+    i = 0
+    escapes = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and i + 1 < len(raw) and raw[i + 1] in escapes:
+            out.append(escapes[raw[i + 1]])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_continue_inline_key(text: str) -> str:
+    in_block = False
+    for line in text.splitlines():
+        s = line.strip()
+        if s == CONTINUE_BEGIN:
+            in_block = True
+            continue
+        if s == CONTINUE_END:
+            in_block = False
+            continue
+        if in_block:
+            m = re.match(r"^\s*apiKey\s*:\s*(.+?)\s*$", line)
+            if not m:
+                continue
+            val = m.group(1).strip()
+            if val.startswith('"') and val.endswith('"') and len(val) >= 2:
+                val = _unescape_yaml_dq(val[1:-1])
+            elif val.startswith("'") and val.endswith("'") and len(val) >= 2:
+                val = val[1:-1].replace("''", "'")
+            if val and "secrets.NORMAHUB_API_KEY" not in val:
+                return val
+    return ""
+
+
+def _strip_continue_block(text: str, uninstall: bool = False) -> str:
+    lines = text.splitlines()
+    out: list[str] = []
+    in_block = False
+    for line in lines:
+        s = line.strip()
+        if s == CONTINUE_BEGIN:
+            in_block = True
+            continue
+        if s == CONTINUE_END and in_block:
+            in_block = False
+            continue
+        if not in_block:
+            out.append(line)
+
+    if uninstall:
+        normalized: list[str] = []
+        idx = 0
+        while idx < len(out):
+            line = out[idx]
+            if re.match(r"^models\s*:\s*(?:#.*)?$", line):
+                j = idx + 1
+                while j < len(out) and not out[j].strip():
+                    j += 1
+                has_entries = j < len(out) and (out[j].startswith(" ") or out[j].startswith("\t"))
+                normalized.append(line if has_entries else "models: []")
+            else:
+                normalized.append(line)
+            idx += 1
+        out = normalized
+
+    joined = "\n".join(out).strip("\n")
+    return (joined + "\n") if joined else ""
+
+
+def _build_continue_block(
+    primary_id: str,
+    fast_id: str,
+    key_expr: str,
+    indent: str = "  ",
+) -> list[str]:
+    p_key = indent + "  "
+    r_item = indent + "    "
+    lines = [
+        f"{indent}{CONTINUE_BEGIN}",
+        f"{indent}- name: NormaHub ({primary_id})",
+        f"{p_key}provider: openai",
+        f"{p_key}model: {primary_id}",
+        f"{p_key}apiBase: {OPENAI_BASE_URL}",
+        f"{p_key}apiKey: {key_expr}",
+        f"{p_key}roles:",
+        f"{r_item}- chat",
+        f"{r_item}- edit",
+        f"{r_item}- apply",
+    ]
+    if fast_id != primary_id:
+        lines.extend(
+            [
+                f"{indent}- name: NormaHub Fast ({fast_id})",
+                f"{p_key}provider: openai",
+                f"{p_key}model: {fast_id}",
+                f"{p_key}apiBase: {OPENAI_BASE_URL}",
+                f"{p_key}apiKey: {key_expr}",
+                f"{p_key}roles:",
+                f"{r_item}- autocomplete",
+                f"{r_item}- summarize",
+            ]
+        )
+    lines.append(f"{indent}{CONTINUE_END}")
+    return lines
+
+
+def _render_continue_yaml(
+    existing: str,
+    primary_id: str,
+    fast_id: str,
+    key_expr: str,
+) -> str:
+    cleaned = _strip_continue_block(existing, uninstall=False)
+    if not cleaned.strip():
+        header = ["name: NormaHub Local Config", "version: 1.0.0", "schema: v1", "models:"]
+        return "\n".join([*header, *_build_continue_block(primary_id, fast_id, key_expr, "  ")]) + "\n"
+
+    lines = cleaned.splitlines()
+    out: list[str] = []
+    inserted = False
+    for idx, line in enumerate(lines):
+        m_empty = re.match(r"^(models\s*:)\s*\[\s*\]\s*(?:#.*)?$", line)
+        m_key = re.match(r"^models\s*:\s*(?:#.*)?$", line)
+        if not inserted and (m_empty or m_key):
+            out.append("models:" if m_empty else line)
+            indent = "  "
+            for nxt in lines[idx + 1 :]:
+                if not nxt.strip() or nxt.strip().startswith("#"):
+                    continue
+                m_ind = re.match(r"^([ \t]+)-\s", nxt)
+                if m_ind:
+                    indent = m_ind.group(1)
+                break
+            out.extend(_build_continue_block(primary_id, fast_id, key_expr, indent))
+            inserted = True
+        else:
+            out.append(line)
+
+    if not inserted:
+        if out and out[-1].strip():
+            out.append("")
+        out.append("models:")
+        out.extend(_build_continue_block(primary_id, fast_id, key_expr, "  "))
+
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def configure_continue(
+    action: str,
+    api_key: str,
+    items: list[dict[str, Any]],
+    requested_model: str,
+    inline_key: bool,
+    allow_missing_backup: bool = False,
+    summary_rows: list[tuple[str, str, str, str]] | None = None,
+) -> bool:
+    c_dir, config_file, backup_dir = _continue_paths()
+    roots = _allowed_roots(c_dir)
+    if action == "restore":
+        restored = restore_latest_backup(backup_dir, {"config.yaml": config_file}, allowed_roots=roots)
+        if not restored:
+            if allow_missing_backup:
+                return False
+            raise ConfigError(f"Error: no Continue backups found in {backup_dir}")
+        _emit_step(
+            summary_rows,
+            "continue",
+            "restored",
+            Path(restored[0].split(" <- ")[1]).name,
+            str(config_file),
+            f"Restored Continue config: {restored[0]}",
+        )
+        return True
+
+    if action == "uninstall":
+        target = resolve_target(config_file, allowed_roots=roots)
+        if os.path.lexists(target) and target.exists():
+            raw = read_text_safe(target, str(config_file))
+            if CONTINUE_BEGIN in raw:
+                cleaned = _strip_continue_block(raw, uninstall=True)
+                write_with_backup(
+                    config_file,
+                    cleaned,
+                    backup_dir,
+                    "config.yaml",
+                    allowed_roots=roots,
+                    is_uninstall=True,
+                )
+                _emit_step(
+                    summary_rows,
+                    "continue",
+                    "removed",
+                    "section stripped",
+                    str(config_file),
+                    f"Removed NormaHub Continue block from {config_file}",
+                )
+        return True
+
+    chat_items = _collect_openai_chat_items(items)
+    if not chat_items:
+        raise ConfigError("Error: NormaHub catalog contains no valid OpenAI-compatible models.")
+    primary, fast = _pick_openai_primary_and_fast(chat_items, requested_model, "Continue")
+
+    existing = ""
+    target = resolve_target(config_file, allowed_roots=roots)
+    if os.path.lexists(target) and target.exists():
+        existing = read_text_safe(target, str(config_file))
+
+    preserved_key = _extract_continue_inline_key(existing)
+    use_inline = inline_key or (action == "sync-models" and bool(preserved_key) and not api_key)
+    eff_key = api_key or preserved_key
+    key_expr = _yaml_dq(eff_key) if (use_inline and eff_key) else "${{ secrets.NORMAHUB_API_KEY }}"
+
+    rendered = _render_continue_yaml(existing, str(primary["id"]), str(fast["id"]), key_expr)
+    try:
+        c_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ConfigError(f"Error: cannot create Continue directory {c_dir}: {exc}") from exc
+    write_with_backup(config_file, rendered, backup_dir, "config.yaml", allowed_roots=roots)
+    _emit_step(
+        summary_rows,
+        "continue",
+        "configured",
+        f"model={primary['id']}",
+        str(config_file),
+        f"Configured Continue ({primary['id']}, {fast['id']}) in {config_file}",
+    )
+    return True
+
+
+def _backup_then_remove(
+    path: Path,
+    backup_dir: Path,
+    backup_tag: str,
+    allowed_roots: tuple[Path, ...],
+) -> bool:
+    target = resolve_target(path, allowed_roots=allowed_roots)
+    if not os.path.lexists(target):
+        return False
+    if target.exists():
+        existing = read_text_safe(target, str(path))
+        if backup_dir.is_symlink():
+            raise ConfigError(f"Error: refusing symlink backup directory {backup_dir}")
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(backup_dir, 0o700)
+        bak_path = _next_backup_path(backup_dir, backup_tag, ".pre-uninstall.bak")
+        write_atomic(
+            bak_path,
+            existing,
+            mode=0o600,
+            allowed_roots=(Path(os.path.realpath(backup_dir)),),
+        )
+    try:
+        path.unlink()
+    except OSError as exc:
+        raise ConfigError(f"Error: cannot remove {path}: {exc}") from exc
+    return True
+
+
+def configure_roo(
+    action: str,
+    api_key: str,
+    items: list[dict[str, Any]],
+    requested_model: str,
+    inline_key: bool,
+    allow_missing_backup: bool = False,
+    summary_rows: list[tuple[str, str, str, str]] | None = None,
+) -> bool:
+    p_dir, backup_dir = _profiles_paths()
+    profile_file = p_dir / "roo-code-settings.json"
+    roots = _allowed_roots(p_dir)
+
+    if action == "restore":
+        restored = restore_latest_backup(
+            backup_dir, {"roo-code-settings.json": profile_file}, allowed_roots=roots
+        )
+        if not restored:
+            if allow_missing_backup:
+                return False
+            raise ConfigError(f"Error: no Roo Code backups found in {backup_dir}")
+        _emit_step(
+            summary_rows,
+            "roo",
+            "restored",
+            Path(restored[0].split(" <- ")[1]).name,
+            str(profile_file),
+            f"Restored Roo Code profile: {restored[0]}",
+        )
+        return True
+
+    if action == "uninstall":
+        target = resolve_target(profile_file, allowed_roots=roots)
+        if os.path.lexists(target) and target.exists():
+            data = load_json_object(profile_file, allowed_roots=roots)
+            pp = data.get("providerProfiles")
+            changed = False
+            if isinstance(pp, dict):
+                cfgs = pp.get("apiConfigs")
+                if isinstance(cfgs, dict) and "NormaHub" in cfgs:
+                    cfgs.pop("NormaHub", None)
+                    changed = True
+                if pp.get("currentApiConfigName") == "NormaHub":
+                    pp["currentApiConfigName"] = next(iter(cfgs), "") if isinstance(cfgs, dict) else ""
+                    changed = True
+                if isinstance(cfgs, dict) and not cfgs:
+                    if _backup_then_remove(profile_file, backup_dir, "roo-code-settings.json", roots):
+                        _emit_step(
+                            summary_rows,
+                            "roo",
+                            "removed",
+                            "profile deleted",
+                            str(profile_file),
+                            f"Removed Roo Code profile {profile_file}",
+                        )
+                    return True
+            if changed:
+                write_with_backup(
+                    profile_file,
+                    json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                    backup_dir,
+                    "roo-code-settings.json",
+                    allowed_roots=roots,
+                    is_uninstall=True,
+                )
+                _emit_step(
+                    summary_rows,
+                    "roo",
+                    "removed",
+                    "NormaHub entry",
+                    str(profile_file),
+                    f"Removed NormaHub profile from {profile_file}",
+                )
+        return True
+
+    chat_items = _collect_openai_chat_items(items)
+    if not chat_items:
+        raise ConfigError("Error: NormaHub catalog contains no valid OpenAI-compatible models.")
+    primary, _ = _pick_openai_primary_and_fast(chat_items, requested_model, "Roo Code")
+
+    data = load_json_object(profile_file, allowed_roots=roots)
+    pp = data.get("providerProfiles")
+    if not isinstance(pp, dict):
+        pp = {}
+        data["providerProfiles"] = pp
+    cfgs = pp.get("apiConfigs")
+    if not isinstance(cfgs, dict):
+        cfgs = {}
+        pp["apiConfigs"] = cfgs
+
+    existing_key = ""
+    if isinstance(cfgs.get("NormaHub"), dict):
+        raw_k = cfgs["NormaHub"].get("openAiApiKey")
+        if isinstance(raw_k, str):
+            existing_key = raw_k.strip()
+    placeholder = "${NORMAHUB_API_KEY}"
+    use_inline = inline_key or (
+        action == "sync-models" and bool(existing_key) and existing_key != placeholder and not api_key
+    )
+    key_val = (api_key or existing_key) if use_inline else placeholder
+
+    ctx_val = primary.get("context_window")
+    ctx_int = ctx_val if isinstance(ctx_val, int) and not isinstance(ctx_val, bool) and ctx_val > 0 else 128000
+    out_int = _extract_output_tokens(primary)
+    pricing = primary.get("pricing") if isinstance(primary.get("pricing"), dict) else {}
+    supports_cache = _positive_price(pricing.get("input_price_per_million_cached")) or str(
+        pricing.get("cache_percent", "0")
+    ) not in ("0", "0.0", "0.00", "")
+
+    cfgs["NormaHub"] = {
+        "id": "normahub",
+        "apiProvider": "openai",
+        "openAiBaseUrl": OPENAI_BASE_URL,
+        "openAiApiKey": key_val,
+        "openAiModelId": str(primary["id"]),
+        "diffEnabled": True,
+        "todoListEnabled": True,
+        "openAiCustomModelInfo": {
+            "maxTokens": out_int,
+            "contextWindow": ctx_int,
+            "supportsImages": model_supports_vision(primary),
+            "supportsPromptCache": supports_cache,
+        },
+    }
+    if not pp.get("currentApiConfigName"):
+        pp["currentApiConfigName"] = "NormaHub"
+
+    p_dir.mkdir(parents=True, exist_ok=True)
+    write_with_backup(
+        profile_file,
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+        backup_dir,
+        "roo-code-settings.json",
+        allowed_roots=roots,
+    )
+    _emit_step(
+        summary_rows,
+        "roo",
+        "configured",
+        f"model={primary['id']}",
+        str(profile_file),
+        f"Wrote Roo Code import profile ({primary['id']}) to {profile_file}",
+    )
+    return True
+
+
+def configure_cline(
+    action: str,
+    api_key: str,
+    items: list[dict[str, Any]],
+    requested_model: str,
+    inline_key: bool,
+    allow_missing_backup: bool = False,
+    summary_rows: list[tuple[str, str, str, str]] | None = None,
+) -> bool:
+    p_dir, backup_dir = _profiles_paths()
+    profile_file = p_dir / "cline-openai-compatible.json"
+    gs_path = _cline_global_state_path()
+    extra_roots = [p_dir]
+    if gs_path is not None:
+        extra_roots.append(gs_path.parent)
+    roots = _allowed_roots(p_dir) + tuple(
+        Path(os.path.realpath(r)) for r in extra_roots if os.path.exists(r) or r == p_dir
+    )
+    if gs_path is not None:
+        roots = roots + (Path(os.path.realpath(gs_path.parent.parent)),)
+
+    if action == "restore":
+        restore_map: dict[str, Path] = {"cline-openai-compatible.json": profile_file}
+        if gs_path is not None and _restore_candidates(backup_dir, "cline-globalState.json"):
+            restore_map["cline-globalState.json"] = gs_path
+        restored = restore_latest_backup(backup_dir, restore_map, allowed_roots=roots)
+        if not restored:
+            if allow_missing_backup:
+                return False
+            raise ConfigError(f"Error: no Cline backups found in {backup_dir}")
+        _emit_step(
+            summary_rows,
+            "cline",
+            "restored",
+            Path(restored[0].split(" <- ")[1]).name,
+            str(profile_file),
+            f"Restored Cline configuration: {restored[0]}",
+        )
+        return True
+
+    if action == "uninstall":
+        removed_any = False
+        if os.path.lexists(profile_file):
+            removed_any = (
+                _backup_then_remove(profile_file, backup_dir, "cline-openai-compatible.json", roots)
+                or removed_any
+            )
+        if gs_path is not None and os.path.lexists(resolve_target(gs_path, allowed_roots=roots)) and gs_path.exists():
+            gs = load_json_object(gs_path, allowed_roots=roots)
+            if "normahub" in str(gs.get("openAiBaseUrl", "")).lower():
+                for k in ("openAiBaseUrl", "openAiApiKey", "openAiModelId"):
+                    gs.pop(k, None)
+                for k in ("apiProvider", "planModeApiProvider", "actModeApiProvider"):
+                    if gs.get(k) == "openai-compatible":
+                        gs.pop(k, None)
+                write_with_backup(
+                    gs_path,
+                    json.dumps(gs, ensure_ascii=False, indent=2) + "\n",
+                    backup_dir,
+                    "cline-globalState.json",
+                    allowed_roots=roots,
+                    is_uninstall=True,
+                )
+                removed_any = True
+        if removed_any:
+            _emit_step(
+                summary_rows,
+                "cline",
+                "removed",
+                "profile cleared",
+                str(profile_file),
+                f"Removed NormaHub Cline configuration ({profile_file})",
+            )
+        return True
+
+    chat_items = _collect_openai_chat_items(items)
+    if not chat_items:
+        raise ConfigError("Error: NormaHub catalog contains no valid OpenAI-compatible models.")
+    primary, fast = _pick_openai_primary_and_fast(chat_items, requested_model, "Cline")
+
+    existing_profile = load_json_object(profile_file, allowed_roots=roots)
+    raw_k = existing_profile.get("openAiApiKey")
+    existing_key = raw_k.strip() if isinstance(raw_k, str) else ""
+    placeholder = "${NORMAHUB_API_KEY}"
+    use_inline = inline_key or (
+        action == "sync-models" and bool(existing_key) and existing_key != placeholder and not api_key
+    )
+    key_val = (api_key or existing_key) if use_inline else placeholder
+
+    profile_payload: dict[str, Any] = {
+        "apiProvider": "openai-compatible",
+        "openAiBaseUrl": OPENAI_BASE_URL,
+        "openAiApiKey": key_val,
+        "openAiModelId": str(primary["id"]),
+        "planModeApiProvider": "openai-compatible",
+        "actModeApiProvider": "openai-compatible",
+        "recommendedModels": [str(it["id"]) for it in chat_items[:12]],
+        "fastModel": str(fast["id"]),
+        "docs": "https://normahub.cc/guides/cline",
+    }
+
+    p_dir.mkdir(parents=True, exist_ok=True)
+    write_with_backup(
+        profile_file,
+        json.dumps(profile_payload, ensure_ascii=False, indent=2) + "\n",
+        backup_dir,
+        "cline-openai-compatible.json",
+        allowed_roots=roots,
+    )
+
+    target_shown = str(profile_file)
+    if gs_path is not None and os.path.lexists(resolve_target(gs_path, allowed_roots=roots)) and gs_path.exists():
+        gs = load_json_object(gs_path, allowed_roots=roots)
+        gs["apiProvider"] = "openai-compatible"
+        gs["openAiBaseUrl"] = OPENAI_BASE_URL
+        gs["openAiModelId"] = str(primary["id"])
+        gs["planModeApiProvider"] = "openai-compatible"
+        gs["actModeApiProvider"] = "openai-compatible"
+        if use_inline and key_val != placeholder:
+            gs["openAiApiKey"] = key_val
+        write_with_backup(
+            gs_path,
+            json.dumps(gs, ensure_ascii=False, indent=2) + "\n",
+            backup_dir,
+            "cline-globalState.json",
+            allowed_roots=roots,
+        )
+        target_shown = f"{profile_file} (+globalState.json)"
+
+    _emit_step(
+        summary_rows,
+        "cline",
+        "configured",
+        f"model={primary['id']}",
+        target_shown,
+        f"Configured Cline ({primary['id']}) -> {target_shown}",
+    )
+    return True
+
+
+def configure_cursor(
+    action: str,
+    items: list[dict[str, Any]],
+    requested_model: str,
+    allow_missing_backup: bool = False,
+    summary_rows: list[tuple[str, str, str, str]] | None = None,
+) -> bool:
+    p_dir, backup_dir = _profiles_paths()
+    manifest_file = p_dir / "cursor-normahub.json"
+    roots = _allowed_roots(p_dir)
+
+    if action == "restore":
+        restored = restore_latest_backup(
+            backup_dir, {"cursor-normahub.json": manifest_file}, allowed_roots=roots
+        )
+        if not restored:
+            if allow_missing_backup:
+                return False
+            raise ConfigError(f"Error: no Cursor manifest backups found in {backup_dir}")
+        _emit_step(
+            summary_rows,
+            "cursor",
+            "restored",
+            Path(restored[0].split(" <- ")[1]).name,
+            str(manifest_file),
+            f"Restored Cursor manifest: {restored[0]}",
+        )
+        return True
+
+    if action == "uninstall":
+        if os.path.lexists(manifest_file) and _backup_then_remove(
+            manifest_file, backup_dir, "cursor-normahub.json", roots
+        ):
+            _emit_step(
+                summary_rows,
+                "cursor",
+                "removed",
+                "manifest deleted",
+                str(manifest_file),
+                f"Removed Cursor reference manifest {manifest_file}",
+            )
+        return True
+
+    chat_items = _collect_openai_chat_items(items)
+    if not chat_items:
+        raise ConfigError("Error: NormaHub catalog contains no valid OpenAI-compatible models.")
+    primary, fast = _pick_openai_primary_and_fast(chat_items, requested_model, "Cursor")
+
+    manifest = {
+        "provider": "normahub",
+        "overrideOpenAIBaseUrl": OPENAI_BASE_URL,
+        "defaultModel": str(primary["id"]),
+        "fastModel": str(fast["id"]),
+        "recommendedModels": [str(it["id"]) for it in chat_items[:12]],
+        "steps": [
+            "Open Cursor Settings -> Models -> Enable OpenAI API Key and paste your key from https://normahub.cc/dashboard",
+            f"Enable Override OpenAI Base URL and set {OPENAI_BASE_URL}",
+            f"Add Model ID {primary['id']} (and {fast['id']} for fast tasks), then click Verify",
+        ],
+        "docs": "https://normahub.cc/guides/cursor",
+    }
+    p_dir.mkdir(parents=True, exist_ok=True)
+    write_with_backup(
+        manifest_file,
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        backup_dir,
+        "cursor-normahub.json",
+        allowed_roots=roots,
+    )
+    _emit_step(
+        summary_rows,
+        "cursor",
+        "configured",
+        f"model={primary['id']}",
+        str(manifest_file),
+        f"Wrote Cursor reference manifest ({primary['id']}) to {manifest_file}",
+    )
+    return True
+
+
 def _preflight_tools(
     tools: list[str],
     action: str,
@@ -2182,6 +3019,42 @@ def _preflight_tools(
                     )
             if action != "restore":
                 load_json_object(o_cfg, allow_jsonc=True, allowed_roots=roots)
+        elif tool == "continue":
+            c_dir, c_cfg, b_dir = _continue_paths()
+            roots = _allowed_roots(c_dir)
+            if b_dir.is_symlink():
+                raise ConfigError(f"Error: refusing symlink backup directory {b_dir}")
+            if action in ("install", "sync-models"):
+                chat_items = _collect_openai_chat_items(items)
+                if not chat_items:
+                    raise ConfigError("Error: NormaHub catalog contains no valid Continue models.")
+                _pick_openai_primary_and_fast(chat_items, requested_model, "Continue")
+            target = resolve_target(c_cfg, allowed_roots=roots)
+            if action != "restore" and os.path.lexists(target) and target.exists():
+                read_text_safe(target, str(c_cfg))
+        elif tool in ("roo", "cline", "cursor"):
+            p_dir, b_dir = _profiles_paths()
+            roots = _allowed_roots(p_dir)
+            if b_dir.is_symlink():
+                raise ConfigError(f"Error: refusing symlink backup directory {b_dir}")
+            if action in ("install", "sync-models"):
+                chat_items = _collect_openai_chat_items(items)
+                if not chat_items:
+                    raise ConfigError(f"Error: NormaHub catalog contains no valid {tool} models.")
+                _pick_openai_primary_and_fast(chat_items, requested_model, tool)
+            filename = {
+                "roo": "roo-code-settings.json",
+                "cline": "cline-openai-compatible.json",
+                "cursor": "cursor-normahub.json",
+            }[tool]
+            if action != "restore":
+                load_json_object(p_dir / filename, allowed_roots=roots)
+            if tool == "cline" and action != "restore":
+                gs_path = _cline_global_state_path()
+                if gs_path is not None:
+                    gs_roots = roots + (Path(os.path.realpath(gs_path.parent.parent)),)
+                    if os.path.lexists(gs_path):
+                        load_json_object(gs_path, allowed_roots=gs_roots)
         else:
             raise ConfigError(f"Error: unknown tool '{tool}'")
 
@@ -2205,8 +3078,30 @@ def _preflight_tools(
                 resolve_target(o_cfg, allowed_roots=_allowed_roots(o_dir))
                 if _restore_candidates(b_dir, "opencode.json") or _restore_candidates(b_dir, "opencode.jsonc"):
                     has_any = True
+            elif tool == "continue":
+                c_dir, c_cfg, b_dir = _continue_paths()
+                resolve_target(c_cfg, allowed_roots=_allowed_roots(c_dir))
+                if _restore_candidates(b_dir, "config.yaml"):
+                    has_any = True
+            elif tool == "roo":
+                p_dir, b_dir = _profiles_paths()
+                resolve_target(p_dir / "roo-code-settings.json", allowed_roots=_allowed_roots(p_dir))
+                if _restore_candidates(b_dir, "roo-code-settings.json"):
+                    has_any = True
+            elif tool == "cline":
+                p_dir, b_dir = _profiles_paths()
+                resolve_target(p_dir / "cline-openai-compatible.json", allowed_roots=_allowed_roots(p_dir))
+                if _restore_candidates(b_dir, "cline-openai-compatible.json") or _restore_candidates(
+                    b_dir, "cline-globalState.json"
+                ):
+                    has_any = True
+            elif tool == "cursor":
+                p_dir, b_dir = _profiles_paths()
+                resolve_target(p_dir / "cursor-normahub.json", allowed_roots=_allowed_roots(p_dir))
+                if _restore_candidates(b_dir, "cursor-normahub.json"):
+                    has_any = True
         if len(tools) > 1 and not has_any:
-            raise ConfigError("Error: no pre-install backups found for Claude, Codex, or OpenCode.")
+            raise ConfigError("Error: no pre-install backups found for selected tools.")
 
 
 def main() -> int:
@@ -2221,28 +3116,93 @@ def main() -> int:
     if action in ("install", "sync-models"):
         items = load_catalog_items(catalog_path)
 
-    tools = ["claude", "codex", "opencode"] if tool_arg == "all" else [tool_arg]
+    tools = expand_tools(tool_arg)
     multi = len(tools) > 1
     _preflight_tools(tools, action, api_key, items, requested_model)
+    summary_rows: list[tuple[str, str, str, str]] = []
     restored_any = False
+
+    def _run_one(t: str) -> bool:
+        if t == "claude":
+            c_dir, s_file, _, _, _ = _claude_paths()
+            res = configure_claude(action, api_key, items, requested_model, allow_missing_backup=multi)
+            if action in ("install", "sync-models"):
+                summary_rows.append(("claude", "configured", "messages API", str(s_file)))
+            elif action == "uninstall":
+                summary_rows.append(("claude", "removed", "NormaHub keys", str(s_file)))
+            elif res:
+                summary_rows.append(("claude", "restored", "backup", str(s_file)))
+            return res
+        if t == "codex":
+            _, x_cfg, _, _ = _codex_paths()
+            res = configure_codex(
+                action, api_key, items, requested_model, inline_key, allow_missing_backup=multi
+            )
+            if action in ("install", "sync-models"):
+                summary_rows.append(("codex", "configured", "responses API", str(x_cfg)))
+            elif action == "uninstall":
+                summary_rows.append(("codex", "removed", "NormaHub block", str(x_cfg)))
+            elif res:
+                summary_rows.append(("codex", "restored", "backup", str(x_cfg)))
+            return res
+        if t == "opencode":
+            _, o_cfg, _ = _opencode_paths()
+            res = configure_opencode(
+                action, api_key, items, requested_model, inline_key, allow_missing_backup=multi
+            )
+            if action in ("install", "sync-models"):
+                summary_rows.append(("opencode", "configured", "dual provider", str(o_cfg)))
+            elif action == "uninstall":
+                summary_rows.append(("opencode", "removed", "NormaHub providers", str(o_cfg)))
+            elif res:
+                summary_rows.append(("opencode", "restored", "backup", str(o_cfg)))
+            return res
+        if t == "continue":
+            return configure_continue(
+                action,
+                api_key,
+                items,
+                requested_model,
+                inline_key,
+                allow_missing_backup=multi,
+                summary_rows=summary_rows,
+            )
+        if t == "roo":
+            return configure_roo(
+                action,
+                api_key,
+                items,
+                requested_model,
+                inline_key,
+                allow_missing_backup=multi,
+                summary_rows=summary_rows,
+            )
+        if t == "cline":
+            return configure_cline(
+                action,
+                api_key,
+                items,
+                requested_model,
+                inline_key,
+                allow_missing_backup=multi,
+                summary_rows=summary_rows,
+            )
+        if t == "cursor":
+            return configure_cursor(
+                action,
+                items,
+                requested_model,
+                allow_missing_backup=multi,
+                summary_rows=summary_rows,
+            )
+        raise ConfigError(f"Error: unknown tool '{t}'")
+
     for tool in tools:
-        if tool == "claude":
-            did = configure_claude(
-                action, api_key, items, requested_model, allow_missing_backup=multi
-            )
-            restored_any = restored_any or did
-        elif tool == "codex":
-            did = configure_codex(
-                action, api_key, items, requested_model, inline_key, allow_missing_backup=multi
-            )
-            restored_any = restored_any or did
-        elif tool == "opencode":
-            did = configure_opencode(
-                action, api_key, items, requested_model, inline_key, allow_missing_backup=multi
-            )
-            restored_any = restored_any or did
+        did = _run_one(tool)
+        restored_any = restored_any or did
     if action == "restore" and not restored_any:
         raise ConfigError("Error: no backups found to restore.")
+    _render_setup_summary(action, summary_rows, tools, ANTHROPIC_BASE_URL)
     return 0
 
 

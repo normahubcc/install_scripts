@@ -113,7 +113,7 @@ fi
 
 # --- CLI contract across all 4 installers -----------------------------------
 
-for script in install.sh install_claude.sh install_codex.sh install_opencode.sh; do
+for script in install.sh install_claude.sh install_codex.sh install_opencode.sh install_continue.sh install_roo.sh install_cline.sh install_cursor.sh; do
   case_home "help-$script"
   rc=0
   run_install "$script" --help || rc=$?
@@ -614,6 +614,30 @@ d = json.loads(open(sys.argv[1]).read())
 assert d["errors"] == 0
 assert d["catalog_http"] == 200
 PY
+
+# 5. IDE group targets (--tool ide / --tool everything), permissions, uninstall & doctor audit
+case_home "ide-targets"
+rc=0
+HOME=$CASE_HOME NORMAHUB_API_KEY="$KEY" sh "$SCRIPTS_DIR/install.sh" --tool everything </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "install.sh --tool everything exits 0 with quiet stderr" test "$rc" -eq 0 -a ! -s "$ERR"
+check "ide-targets: Continue config.yaml has mode 600" test "$(mode_of "$CASE_HOME/.continue/config.yaml")" = 600
+check "ide-targets: Roo profile has mode 600" test "$(mode_of "$CASE_HOME/.normahub/profiles/roo-code-settings.json")" = 600
+check "ide-targets: Cline profile has mode 600" test "$(mode_of "$CASE_HOME/.normahub/profiles/cline-openai-compatible.json")" = 600
+check "ide-targets: Cursor manifest has mode 600" test "$(mode_of "$CASE_HOME/.normahub/profiles/cursor-normahub.json")" = 600
+check "ide-targets: IDE outputs mention normahub-vscode-extension" grep -q 'normahub-vscode-extension' "$OUT"
+
+rc=0
+HOME=$CASE_HOME sh "$SCRIPTS_DIR/install.sh" --tool ide --uninstall </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "install.sh --tool ide --uninstall removes profiles cleanly" test "$rc" -eq 0 -a ! -e "$CASE_HOME/.normahub/profiles/roo-code-settings.json" -a ! -e "$CASE_HOME/.normahub/profiles/cursor-normahub.json"
+
+case_home "doctor-continue-v1"
+mkdir -p "$CASE_HOME/.continue"
+printf 'models:\n  - name: Bad\n    apiBase: https://api.normahub.cc\n' >"$CASE_HOME/.continue/config.yaml"
+chmod 600 "$CASE_HOME/.continue/config.yaml"
+rc=0
+HOME=$CASE_HOME sh "$SCRIPTS_DIR/doctor.sh" --no-color </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "doctor.sh fails if Continue apiBase lacks /v1" test "$rc" -ne 0
+check "doctor.sh reports Continue /v1 misconfiguration clearly" grep -q 'Continue apiBase must include /v1' "$OUT"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 if [ "$FAIL" -ne 0 ]; then
