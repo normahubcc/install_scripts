@@ -1,13 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 220" width="880" height="220" role="img" aria-label="NormaHub install_scripts banner">
-  <rect width="880" height="220" rx="12" fill="#fafafa"/>
-  <rect x="0.5" y="0.5" width="879" height="219" rx="11.5" fill="none" stroke="#e4e4e7"/>
-  <line x1="28" y1="22" x2="852" y2="22" stroke="#f4f4f5" stroke-width="1"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" width="960" height="220" role="img" aria-label="NormaHub install_scripts banner">
+  <rect width="960" height="220" rx="12" fill="#fafafa"/>
+  <rect x="0.5" y="0.5" width="959" height="219" rx="11.5" fill="none" stroke="#e4e4e7"/>
+  <line x1="28" y1="22" x2="932" y2="22" stroke="#f4f4f5" stroke-width="1"/>
   <rect x="28" y="42" width="44" height="44" rx="10" fill="#ffffff" stroke="#7B48E8" stroke-width="1.5"/>
   <path d="M40 73V55L52 73V55" fill="none" stroke="#18181b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M56 61L61 65L56 69" fill="none" stroke="#7B48E8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="86" y="61" fill="#09090b" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="22" font-weight="600" letter-spacing="-0.02em">NormaHub</text>
-  <text x="195" y="61" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="16">/ install_scripts</text>
-  <text x="86" y="84" fill="#52525b" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="13.5">Unified gateway provisioning &amp; diagnostics for 7 AI coding tools</text>
+  <text x="86" y="61" fill="#09090b" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="22" font-weight="600" letter-spacing="-0.02em">NormaHub<tspan fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="16" font-weight="400" dx="12">/ install_scripts</tspan></text>
+  <text x="86" y="84" fill="#52525b" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">Gateway provisioning &amp; diagnostics for 7 AI tools</text>
   <rect x="28" y="108" width="136" height="24" rx="5" fill="#ffffff" stroke="#e4e4e7"/>
   <text x="96" y="124" text-anchor="middle" fill="#27272a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">POSIX sh + PS 5.1</text>
   <rect x="172" y="108" width="102" height="24" rx="5" fill="#ffffff" stroke="#e4e4e7"/>
@@ -16,19 +15,19 @@
   <text x="348" y="124" text-anchor="middle" fill="#6d28d9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">env-ref by default</text>
   <text x="28" y="166" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">CLI: Claude Code · Codex CLI · OpenCode</text>
   <text x="28" y="186" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">IDE: Continue · Roo Code · Cline · Cursor</text>
-  <rect x="462" y="38" width="390" height="156" rx="8" fill="#ffffff" stroke="#e4e4e7"/>
-  <line x1="462" y1="64" x2="852" y2="64" stroke="#e4e4e7"/>
-  <circle cx="480" cy="51" r="4" fill="#d4d4d8"/>
-  <circle cx="494" cy="51" r="4" fill="#d4d4d8"/>
-  <circle cx="508" cy="51" r="4" fill="#d4d4d8"/>
-  <text x="836" y="55" text-anchor="end" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">api.normahub.cc</text>
-  <text x="480" y="88" fill="#6d28d9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">$ ./install.sh --tool everything</text>
-  <text x="480" y="114" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">configured</text>
-  <text x="560" y="114" fill="#18181b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">claude · codex · opencode</text>
-  <text x="480" y="135" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">configured</text>
-  <text x="560" y="135" fill="#18181b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">continue · roo · cline · cursor</text>
-  <text x="480" y="156" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">mode 0600</text>
-  <text x="560" y="156" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">backups + --uninstall + --restore</text>
-  <text x="480" y="177" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">doctor</text>
-  <text x="560" y="177" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">HTTP 200 · TLS OK · 0 errors</text>
+  <rect x="536" y="38" width="396" height="156" rx="8" fill="#ffffff" stroke="#e4e4e7"/>
+  <line x1="536" y1="64" x2="932" y2="64" stroke="#e4e4e7"/>
+  <circle cx="554" cy="51" r="4" fill="#d4d4d8"/>
+  <circle cx="568" cy="51" r="4" fill="#d4d4d8"/>
+  <circle cx="582" cy="51" r="4" fill="#d4d4d8"/>
+  <text x="916" y="55" text-anchor="end" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">api.normahub.cc</text>
+  <text x="554" y="88" fill="#6d28d9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">$ ./install.sh --tool everything</text>
+  <text x="554" y="114" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">configured</text>
+  <text x="634" y="114" fill="#18181b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">claude · codex · opencode</text>
+  <text x="554" y="135" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">configured</text>
+  <text x="634" y="135" fill="#18181b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">continue · roo · cline · cursor</text>
+  <text x="554" y="156" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">mode 0600</text>
+  <text x="634" y="156" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">backups + --uninstall + --restore</text>
+  <text x="554" y="177" fill="#15803d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">doctor</text>
+  <text x="634" y="177" fill="#52525b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">HTTP 200 · TLS OK · 0 errors</text>
 </svg>
