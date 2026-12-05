@@ -10,6 +10,7 @@ main() {
   DASHBOARD_URL="https://normahub.cc/dashboard"
 
   ACTION="install"
+  ACTION_CONFLICTS=0
   TOOL="${DEFAULT_TOOL}"
   MODEL=""
   INLINE_KEY=0
@@ -56,7 +57,7 @@ main() {
   }
 
   require_arg() {
-    if [ $# -lt 2 ] || [ -z "$2" ]; then
+    if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#-}" != "$2" ]; then
       printf 'Error: option %s requires a value.\n' "$1" >&2
       exit 2
     fi
@@ -83,7 +84,12 @@ main() {
         shift
         ;;
       --sync-models)
+        if [ "$ACTION_CONFLICTS" -ne 0 ] && [ "$ACTION" != "sync-models" ]; then
+          printf '%s\n' "Error: conflicting action flags (--sync-models, --uninstall, --restore)." >&2
+          exit 2
+        fi
         ACTION="sync-models"
+        ACTION_CONFLICTS=1
         shift
         ;;
       --skip-verify)
@@ -104,11 +110,21 @@ main() {
         shift
         ;;
       --uninstall)
+        if [ "$ACTION_CONFLICTS" -ne 0 ] && [ "$ACTION" != "uninstall" ]; then
+          printf '%s\n' "Error: conflicting action flags (--sync-models, --uninstall, --restore)." >&2
+          exit 2
+        fi
         ACTION="uninstall"
+        ACTION_CONFLICTS=1
         shift
         ;;
       --restore)
+        if [ "$ACTION_CONFLICTS" -ne 0 ] && [ "$ACTION" != "restore" ]; then
+          printf '%s\n' "Error: conflicting action flags (--sync-models, --uninstall, --restore)." >&2
+          exit 2
+        fi
         ACTION="restore"
+        ACTION_CONFLICTS=1
         shift
         ;;
       --help|-h)
@@ -134,13 +150,13 @@ main() {
     _nh_rc=$?
     restore_tty
     if [ -n "$TMP_MODELS" ]; then
-      rm -f "$TMP_MODELS"
+      rm -f -- "$TMP_MODELS"
     fi
     if [ -n "$TMP_VERIFY" ]; then
-      rm -f "$TMP_VERIFY"
+      rm -f -- "$TMP_VERIFY"
     fi
     if [ -n "$TMP_KEY" ]; then
-      rm -f "$TMP_KEY"
+      rm -f -- "$TMP_KEY"
     fi
     exit "$_nh_rc"
   }
@@ -164,29 +180,35 @@ main() {
   fi
 
   if [ -n "$MODEL" ] && { [ "$TOOL" = "all" ] || [ "$TOOL" = "auto" ]; }; then
-    if [ "$DRY_RUN" -eq 0 ] && { [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; }; then
+    if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
       printf '%s\n' "Error: --model requires a specific --tool (claude, codex, or opencode)." >&2
       exit 2
     fi
   fi
 
   _nh_tmp_dir=${TMPDIR:-/tmp}
-  _nh_tmp_dir=${_nh_tmp_dir%/}
+  _nh_tmp_prefix="${_nh_tmp_dir%/}/"
 
-  claude_dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-  claude_json=${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/.claude.json}
-  claude_json=${claude_json:-$HOME/.claude.json}
-  codex_dir=${CODEX_HOME:-$HOME/.codex}
+  _nh_home=${HOME:-}
+  claude_dir=${CLAUDE_CONFIG_DIR:-${_nh_home:+${_nh_home%/}/.claude}}
+  claude_dir=${claude_dir:-"<HOME>/.claude"}
+  claude_json=${CLAUDE_CONFIG_DIR:+${CLAUDE_CONFIG_DIR%/}/.claude.json}
+  claude_json=${claude_json:-${_nh_home:+${_nh_home%/}/.claude.json}}
+  claude_json=${claude_json:-"<HOME>/.claude.json"}
+  codex_dir=${CODEX_HOME:-${_nh_home:+${_nh_home%/}/.codex}}
+  codex_dir=${codex_dir:-"<HOME>/.codex"}
   if [ -n "${OPENCODE_CONFIG_DIR:-}" ]; then
     opencode_dir=$OPENCODE_CONFIG_DIR
   elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
-    opencode_dir="$XDG_CONFIG_HOME/opencode"
+    opencode_dir="${XDG_CONFIG_HOME%/}/opencode"
+  elif [ -n "$_nh_home" ]; then
+    opencode_dir="${_nh_home%/}/.config/opencode"
   else
-    opencode_dir="$HOME/.config/opencode"
+    opencode_dir="<HOME>/.config/opencode"
   fi
-  opencode_file="$opencode_dir/opencode.json"
-  if [ -e "$opencode_dir/opencode.jsonc" ] && [ ! -e "$opencode_file" ]; then
-    opencode_file="$opencode_dir/opencode.jsonc"
+  opencode_file="${opencode_dir%/}/opencode.json"
+  if [ -e "${opencode_dir%/}/opencode.jsonc" ] && [ ! -e "$opencode_file" ]; then
+    opencode_file="${opencode_dir%/}/opencode.jsonc"
   fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -194,23 +216,30 @@ main() {
     if [ "$_nh_dry_tools" = "auto" ]; then
       _nh_dry_tools="all"
     fi
+    _nh_verb="update"
+    case $ACTION in
+      uninstall) _nh_verb="remove NormaHub configuration from" ;;
+      restore) _nh_verb="restore latest backup for" ;;
+    esac
     printf 'dry-run: action=%s tool=%s inline_key=%s\n' "$ACTION" "$_nh_dry_tools" "$INLINE_KEY"
     case $_nh_dry_tools in
       claude|all)
-        printf 'dry-run: would update Claude Code settings in %s and %s\n' \
-          "$claude_dir/settings.json" "$claude_json"
-        printf 'dry-run: Claude catalog: %s\n' "$claude_dir/cache/gateway-models.json"
+        printf 'dry-run: would %s Claude Code settings in %s and %s\n' \
+          "$_nh_verb" "${claude_dir%/}/settings.json" "$claude_json"
+        if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
+          printf 'dry-run: Claude catalog: %s\n' "${claude_dir%/}/cache/gateway-models.json"
+        fi
         ;;
     esac
     case $_nh_dry_tools in
       codex|all)
-        printf 'dry-run: would update Codex config in %s and %s\n' \
-          "$codex_dir/config.toml" "$codex_dir/normahub-models.json"
+        printf 'dry-run: would %s Codex config in %s and %s\n' \
+          "$_nh_verb" "${codex_dir%/}/config.toml" "${codex_dir%/}/normahub-models.json"
         ;;
     esac
     case $_nh_dry_tools in
       opencode|all)
-        printf 'dry-run: would update OpenCode config in %s\n' "$opencode_file"
+        printf 'dry-run: would %s OpenCode config in %s\n' "$_nh_verb" "$opencode_file"
         ;;
     esac
     printf '%s\n' "dry-run: no network request made, no file written"
@@ -254,18 +283,21 @@ main() {
 
   if [ "$ACTION" = "install" ]; then
     if [ -n "$KEY_FILE_ARG" ]; then
-      if [ ! -r "$KEY_FILE_ARG" ]; then
+      if [ ! -r "$KEY_FILE_ARG" ] || [ -d "$KEY_FILE_ARG" ]; then
         printf 'Error: cannot read API key file: %s\n' "$KEY_FILE_ARG" >&2
         exit 1
       fi
-      IFS= read -r NORMAHUB_KEY <"$KEY_FILE_ARG" || true
+      NORMAHUB_KEY=""
+      IFS= read -r NORMAHUB_KEY <"$KEY_FILE_ARG" || [ -n "$NORMAHUB_KEY" ] || true
       NORMAHUB_KEY=$(printf '%s' "$NORMAHUB_KEY" | tr -d '\r')
     elif [ "$KEY_FROM_STDIN" -eq 1 ]; then
-      if ! IFS= read -r NORMAHUB_KEY; then
+      NORMAHUB_KEY=""
+      if IFS= read -r NORMAHUB_KEY || [ -n "$NORMAHUB_KEY" ]; then
+        NORMAHUB_KEY=$(printf '%s' "$NORMAHUB_KEY" | tr -d '\r')
+      else
         printf '%s\n' "Error: could not read the API key from stdin." >&2
         exit 1
       fi
-      NORMAHUB_KEY=$(printf '%s' "$NORMAHUB_KEY" | tr -d '\r')
     elif [ -n "${NORMAHUB_API_KEY:-}" ]; then
       NORMAHUB_KEY=$NORMAHUB_API_KEY
     elif [ -t 0 ]; then
@@ -283,9 +315,10 @@ main() {
       printf '\n' >&2
       PROMPTED_FROM_TTY=1
     else
-      # Supports piped key input (echo "$KEY" | ./install_claude.sh) AND
+      # Supports piped key input (echo "$KEY" / printf '%s') AND
       # interactive `curl ... | sh` where stdin reaches EOF after buffering main().
-      if IFS= read -r NORMAHUB_KEY; then
+      NORMAHUB_KEY=""
+      if IFS= read -r NORMAHUB_KEY || [ -n "$NORMAHUB_KEY" ]; then
         NORMAHUB_KEY=$(printf '%s' "$NORMAHUB_KEY" | tr -d '\r')
       elif [ "${NORMAHUB_NO_TTY:-0}" != "1" ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
         if ! read_key_from_tty; then
@@ -371,7 +404,7 @@ main() {
   }
 
   verify_api_key() {
-    TMP_VERIFY=$(mktemp "$_nh_tmp_dir/normahub-verify.XXXXXX")
+    TMP_VERIFY=$(mktemp "${_nh_tmp_prefix}normahub-verify.XXXXXX")
     _nh_code=$(
       curl -sS -o "$TMP_VERIFY" -w '%{http_code}' \
         --proto '=https' --proto-redir '=https' \
@@ -423,7 +456,7 @@ EOF
   fi
 
   if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
-    TMP_MODELS=$(mktemp "$_nh_tmp_dir/normahub-models.XXXXXX")
+    TMP_MODELS=$(mktemp "${_nh_tmp_prefix}normahub-models.XXXXXX")
     if ! download_catalog; then
       printf 'Error: failed to download %s\n' "$API_URL" >&2
       exit 1
@@ -431,7 +464,7 @@ EOF
   fi
 
   if [ -n "$NORMAHUB_KEY" ]; then
-    TMP_KEY=$(mktemp "$_nh_tmp_dir/normahub-key.XXXXXX")
+    TMP_KEY=$(mktemp "${_nh_tmp_prefix}normahub-key.XXXXXX")
     printf '%s' "$NORMAHUB_KEY" >"$TMP_KEY"
   fi
 

@@ -5,7 +5,7 @@
 
 TMP_BODY=""
 
-trap '[ -z "$TMP_BODY" ] || rm -f "$TMP_BODY"' EXIT
+trap '[ -z "$TMP_BODY" ] || rm -f -- "$TMP_BODY"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
@@ -42,45 +42,63 @@ main() {
       "Docs: ${DOCS_URL}"
   }
 
+  END_OF_OPTS=0
   while [ $# -gt 0 ]; do
-    case $1 in
-      --help|-h)
-        usage
-        exit 0
-        ;;
-      --json)
-        JSON_OUT=1
-        NO_COLOR_OPT=1
-        ;;
-      --no-color)
-        NO_COLOR_OPT=1
-        ;;
-      --api-key-stdin)
-        KEY_FROM_STDIN=1
-        ;;
-      -*)
-        printf 'Error: unknown option: %s\n' "$1" >&2
-        usage >&2
-        exit 2
-        ;;
-      *)
-        if [ "$KEY_FROM_ARG" -eq 1 ] || [ "$KEY_FROM_STDIN" -eq 1 ]; then
-          printf '%s\n' "Error: the API key was already provided on CLI/stdin." >&2
+    if [ "$END_OF_OPTS" -eq 0 ]; then
+      case $1 in
+        --help|-h)
+          usage
+          exit 0
+          ;;
+        --json)
+          JSON_OUT=1
+          NO_COLOR_OPT=1
+          shift
+          continue
+          ;;
+        --no-color)
+          NO_COLOR_OPT=1
+          shift
+          continue
+          ;;
+        --api-key-stdin)
+          KEY_FROM_STDIN=1
+          shift
+          continue
+          ;;
+        --)
+          END_OF_OPTS=1
+          shift
+          continue
+          ;;
+        -*)
+          printf 'Error: unknown option: %s\n' "$1" >&2
+          usage >&2
           exit 2
-        fi
-        API_KEY=$1
-        KEY_FROM_ARG=1
-        ;;
-    esac
+          ;;
+      esac
+    fi
+    if [ "$KEY_FROM_ARG" -eq 1 ] || [ "$KEY_FROM_STDIN" -eq 1 ]; then
+      printf '%s\n' "Error: the API key was already provided on CLI/stdin." >&2
+      exit 2
+    fi
+    API_KEY=$1
+    KEY_FROM_ARG=1
     shift
   done
 
   if [ "$KEY_FROM_STDIN" -eq 1 ]; then
-    if ! IFS= read -r API_KEY; then
+    API_KEY=""
+    if IFS= read -r API_KEY || [ -n "$API_KEY" ]; then
+      API_KEY=$(printf '%s' "$API_KEY" | tr -d '\r')
+    else
       printf '%s\n' "Error: could not read API key from stdin." >&2
       exit 2
     fi
-    API_KEY=$(printf '%s' "$API_KEY" | tr -d '\r')
+    if [ -z "$API_KEY" ]; then
+      printf '%s\n' "Error: could not read API key from stdin." >&2
+      exit 2
+    fi
   fi
 
   USE_COLOR=1
@@ -139,8 +157,13 @@ main() {
   }
 
   _nh_tmp_dir=${TMPDIR:-/tmp}
-  _nh_tmp_dir=${_nh_tmp_dir%/}
-  TMP_BODY=$(mktemp "$_nh_tmp_dir/normahub-doc.XXXXXX")
+  _nh_tmp_prefix="${_nh_tmp_dir%/}/"
+  TMP_BODY=$(mktemp "${_nh_tmp_prefix}normahub-doc.XXXXXX")
+
+  HAS_PYTHON=0
+  if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
+    HAS_PYTHON=1
+  fi
 
   log_line "${C_CYAN}====================================================================${C_RESET}"
   log_line "${C_BOLD}NormaHub Network, API Gateway & Local Config Diagnostics${C_RESET}"
@@ -168,7 +191,10 @@ main() {
     fi
   fi
   if [ -z "$RESOLVED_IP" ] && command -v dig >/dev/null 2>&1; then
-    RESOLVED_IP=$(dig +short "$GATEWAY_HOST" A 2>/dev/null | awk 'NR==1 {print $1}' || true)
+    RESOLVED_IP=$(dig +short "$GATEWAY_HOST" A 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+    if [ -z "$RESOLVED_IP" ]; then
+      RESOLVED_IP=$(dig +short "$GATEWAY_HOST" AAAA 2>/dev/null | grep -E '^[0-9A-Fa-f:]+$' | head -n 1 || true)
+    fi
   fi
   if [ -z "$RESOLVED_IP" ] && command -v dscacheutil >/dev/null 2>&1; then
     RESOLVED_IP=$(dscacheutil -q host -a name "$GATEWAY_HOST" 2>/dev/null | awk '/ip_address:/ {print $2; exit}' || true)
@@ -181,6 +207,7 @@ main() {
       log_line "${C_GREEN}[OK]${C_RESET} Resolved to ${RESOLVED_IP}"
     fi
   else
+    WARNINGS=$((WARNINGS + 1))
     log_line "${C_YELLOW}[WARN]${C_RESET} OS DNS helpers unavailable; checking via curl"
   fi
 
@@ -230,18 +257,20 @@ main() {
 
   # Step 3: Public Catalog Reachability & JSON check
   log_inline "${C_BOLD}[3/5] Public Model Catalog... ${C_RESET}"
-  CAT_HTTP=$(curl -s -o "$TMP_BODY" -w '%{http_code}' \
+  CAT_HTTP=$(curl -s --location -o "$TMP_BODY" -w '%{http_code}' \
     --connect-timeout 8 --max-time 12 --proto '=https' --proto-redir '=https' \
     "$PUBLIC_CATALOG_URL") || CAT_HTTP="000"
 
   if [ "$CAT_HTTP" = "200" ]; then
-    if command -v python3 >/dev/null 2>&1; then
+    if [ "$HAS_PYTHON" -eq 1 ]; then
       CAT_COUNT=$(python3 - "$TMP_BODY" <<'PY' 2>/dev/null || echo "INVALID"
 import json, sys
 try:
-    with open(sys.argv[1], encoding="utf-8") as handle:
+    with open(sys.argv[1], encoding="utf-8-sig") as handle:
         data = json.load(handle)
-    models = data.get("models") if isinstance(data, dict) else None
+    models = None
+    if isinstance(data, dict):
+        models = data.get("models") if isinstance(data.get("models"), list) else data.get("data")
     if isinstance(models, list) and models:
         print(len(models))
     else:
@@ -260,7 +289,13 @@ PY
           ;;
       esac
     else
-      log_line "${C_GREEN}[OK]${C_RESET} HTTP 200"
+      _nh_head=$(tr -d ' \t\r\n' <"$TMP_BODY" 2>/dev/null | cut -c1 || true)
+      if [ -z "$_nh_head" ] || [ "$_nh_head" = "<" ]; then
+        log_line "${C_RED}[FAIL]${C_RESET} /api/v1/public/models returned HTTP 200 but invalid/HTML payload"
+        ERRORS=$((ERRORS + 1))
+      else
+        log_line "${C_GREEN}[OK]${C_RESET} HTTP 200"
+      fi
     fi
   else
     log_line "${C_RED}[FAIL]${C_RESET} Catalog unreachable (HTTP ${CAT_HTTP})"
@@ -326,78 +361,165 @@ EOF
   # Step 5: Local tool configuration audit (read-only)
   log_line "${C_BOLD}[5/5] Local Tool Configuration Audit... ${C_RESET}"
   AUDIT_REPORT=""
-  if command -v python3 >/dev/null 2>&1; then
+  if [ "$HAS_PYTHON" -eq 1 ]; then
     AUDIT_REPORT=$(python3 - <<'PY' 2>/dev/null || printf 'WARN\tPython local audit failed\n'
 import json
 import os
-import re
 import stat
 from pathlib import Path
 
 issues = []
 
-claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
+def _strip_jsonc(raw):
+    out = []
+    i = 0
+    n = len(raw)
+    in_str = False
+    while i < n:
+        ch = raw[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(raw[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and raw[i + 1] == "/":
+            i += 2
+            while i < n and raw[i] not in ("\n", "\r"):
+                i += 1
+        elif ch == "/" and i + 1 < n and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            if i + 1 >= n:
+                raise ValueError("unterminated /* comment")
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    no_comments = "".join(out)
+    cleaned = []
+    i = 0
+    m = len(no_comments)
+    in_str = False
+    while i < m:
+        ch = no_comments[i]
+        if in_str:
+            cleaned.append(ch)
+            if ch == "\\" and i + 1 < m:
+                cleaned.append(no_comments[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            cleaned.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < m and no_comments[j] in " \t\r\n":
+                j += 1
+            if j < m and no_comments[j] in ("}", "]"):
+                i += 1
+                continue
+        cleaned.append(ch)
+        i += 1
+    return "".join(cleaned)
+
+home_env = os.environ.get("HOME", "").strip()
+home = Path(home_env) if home_env else Path.home()
+
+claude_cfg_env = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+claude_dir = Path(claude_cfg_env) if claude_cfg_env else (home / ".claude")
 claude_settings = claude_dir / "settings.json"
-claude_json = (
-    Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json"
-    if os.environ.get("CLAUDE_CONFIG_DIR")
-    else Path.home() / ".claude.json"
-)
+claude_json = (claude_dir / ".claude.json") if claude_cfg_env else (home / ".claude.json")
 if os.environ.get("ANTHROPIC_API_KEY"):
     issues.append(("WARN", "Environment variable ANTHROPIC_API_KEY is set and may conflict with Claude ANTHROPIC_AUTH_TOKEN"))
 
-if claude_settings.exists():
+if os.path.lexists(claude_settings):
     try:
         mode = stat.S_IMODE(claude_settings.stat().st_mode)
         if mode & 0o077:
             issues.append(("WARN", f"{claude_settings} permissions are {oct(mode)}; recommend 0o600"))
-        cfg = json.loads(claude_settings.read_text(encoding="utf-8"))
+        cfg = json.loads(claude_settings.read_text(encoding="utf-8-sig"))
         env = cfg.get("env") if isinstance(cfg, dict) else {}
         if isinstance(env, dict):
             base = str(env.get("ANTHROPIC_BASE_URL", ""))
-            if base.rstrip("/").endswith("/v1") and "normahub" in base:
+            if base.rstrip("/").endswith("/v1") and "normahub" in base.lower():
                 issues.append(("FAIL", f"{claude_settings}: ANTHROPIC_BASE_URL must NOT include /v1 (found {base})"))
             if "ANTHROPIC_DEFAULT_FABLE_MODEL" in env:
                 issues.append(("WARN", f"{claude_settings}: deprecated ANTHROPIC_DEFAULT_FABLE_MODEL found; use ANTHROPIC_DEFAULT_HAIKU_MODEL"))
             if "ANTHROPIC_API_KEY" in env:
                 issues.append(("WARN", f"{claude_settings}: env.ANTHROPIC_API_KEY may conflict with ANTHROPIC_AUTH_TOKEN"))
     except Exception as exc:
-        issues.append(("FAIL", f"{claude_settings}: invalid JSON ({exc})"))
-    if not claude_json.exists():
+        issues.append(("FAIL", f"{claude_settings}: invalid JSON or unreadable ({exc})"))
+    if not os.path.lexists(claude_json):
         issues.append(("WARN", f"{claude_json} missing (Claude Code may prompt for Console login without hasCompletedOnboarding: true)"))
     else:
         try:
-            cj = json.loads(claude_json.read_text(encoding="utf-8"))
+            cj = json.loads(claude_json.read_text(encoding="utf-8-sig"))
             if not isinstance(cj, dict) or cj.get("hasCompletedOnboarding") is not True:
                 issues.append(("WARN", f"{claude_json}: missing hasCompletedOnboarding: true"))
         except Exception as exc:
-            issues.append(("WARN", f"{claude_json}: invalid JSON ({exc})"))
+            issues.append(("WARN", f"{claude_json}: invalid JSON or unreadable ({exc})"))
 
-codex_dir = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+codex_env = os.environ.get("CODEX_HOME", "").strip()
+codex_dir = Path(codex_env) if codex_env else (home / ".codex")
 codex_cfg = codex_dir / "config.toml"
-if codex_cfg.exists():
-    mode = stat.S_IMODE(codex_cfg.stat().st_mode)
-    text = codex_cfg.read_text(encoding="utf-8")
-    if "experimental_bearer_token" in text and (mode & 0o077):
-        issues.append(("WARN", f"{codex_cfg} contains inline token with mode {oct(mode)}; recommend 0o600"))
-    if "model_providers.normahub" in text and "env_key" in text and not os.environ.get("NORMAHUB_API_KEY"):
-        issues.append(("WARN", "Codex uses env_key='NORMAHUB_API_KEY' but NORMAHUB_API_KEY is not exported in current shell"))
+if os.path.lexists(codex_cfg):
+    try:
+        mode = stat.S_IMODE(codex_cfg.stat().st_mode)
+        text = codex_cfg.read_text(encoding="utf-8-sig")
+        if "experimental_bearer_token" in text and (mode & 0o077):
+            issues.append(("WARN", f"{codex_cfg} contains inline token with mode {oct(mode)}; recommend 0o600"))
+        if "model_providers.normahub" in text and "env_key" in text and not os.environ.get("NORMAHUB_API_KEY"):
+            issues.append(("WARN", "Codex uses env_key='NORMAHUB_API_KEY' but NORMAHUB_API_KEY is not exported in current shell"))
+    except Exception as exc:
+        issues.append(("WARN", f"{codex_cfg}: unreadable or invalid encoding ({exc})"))
 
 oc_dir_env = os.environ.get("OPENCODE_CONFIG_DIR", "").strip()
 if oc_dir_env:
     oc_dir = Path(oc_dir_env)
 else:
     xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    oc_dir = (Path(xdg) if xdg else Path.home() / ".config") / "opencode"
+    oc_dir = (Path(xdg) if xdg else home / ".config") / "opencode"
 for name in ("opencode.json", "opencode.jsonc"):
     oc_cfg = oc_dir / name
-    if oc_cfg.exists():
-        raw = oc_cfg.read_text(encoding="utf-8")
-        if re.search(r'"normahub-anthropic"[^}]*"baseURL"\s*:\s*"https://api\.normahub\.cc/v1"', raw, re.S):
-            issues.append(("FAIL", f"{oc_cfg}: normahub-anthropic baseURL must NOT include /v1"))
-        mode = stat.S_IMODE(oc_cfg.stat().st_mode)
-        if '"apiKey"' in raw and "{env:" not in raw and (mode & 0o077):
-            issues.append(("WARN", f"{oc_cfg} contains inline apiKey with mode {oct(mode)}; recommend 0o600"))
+    if os.path.lexists(oc_cfg):
+        try:
+            raw = oc_cfg.read_text(encoding="utf-8-sig")
+            mode = stat.S_IMODE(oc_cfg.stat().st_mode)
+            parsed = json.loads(_strip_jsonc(raw)) if raw.strip() else {}
+            providers = parsed.get("provider") if isinstance(parsed, dict) else None
+            if isinstance(providers, dict):
+                ant = providers.get("normahub-anthropic")
+                if isinstance(ant, dict) and isinstance(ant.get("options"), dict):
+                    ant_base = str(ant["options"].get("baseURL", ""))
+                    if "normahub" in ant_base.lower() and ant_base.rstrip("/").endswith("/v1"):
+                        issues.append(("FAIL", f"{oc_cfg}: normahub-anthropic baseURL must NOT include /v1 (found {ant_base})"))
+                has_inline = False
+                for pname in ("normahub", "normahub-anthropic"):
+                    p = providers.get(pname)
+                    if isinstance(p, dict) and isinstance(p.get("options"), dict):
+                        k = p["options"].get("apiKey")
+                        if isinstance(k, str) and k and "{env:" not in k:
+                            has_inline = True
+                if has_inline and (mode & 0o077):
+                    issues.append(("WARN", f"{oc_cfg} contains inline apiKey with mode {oct(mode)}; recommend 0o600"))
+        except Exception as exc:
+            issues.append(("WARN", f"{oc_cfg}: invalid JSONC/JSON or unreadable ({exc})"))
 
 if not issues:
     print("OK\tNo local configuration issues detected")
@@ -434,10 +556,11 @@ PY
   fi
 
   if [ "$JSON_OUT" -eq 1 ]; then
-    python3 - \
-      "$GATEWAY_HOST" "${RESOLVED_IP:-$HEALTH_IP}" "$PROXY_INFO" \
-      "$HEALTH_HTTP" "$SSL_VERIFY" "$CAT_HTTP" "$AUTH_STATUS" "$AUTH_HTTP" \
-      "$ERRORS" "$WARNINGS" "$AUDIT_REPORT" <<'PY'
+    if [ "$HAS_PYTHON" -eq 1 ]; then
+      python3 - \
+        "$GATEWAY_HOST" "${RESOLVED_IP:-$HEALTH_IP}" "$PROXY_INFO" \
+        "$HEALTH_HTTP" "$SSL_VERIFY" "$CAT_HTTP" "$AUTH_STATUS" "$AUTH_HTTP" \
+        "$ERRORS" "$WARNINGS" "$AUDIT_REPORT" <<'PY'
 import json, sys
 
 audit = []
@@ -461,6 +584,34 @@ payload = {
 }
 print(json.dumps(payload, indent=2))
 PY
+    else
+      _nh_json_str() {
+        printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+      }
+      _nh_json_int() {
+        case $1 in
+          ""|*[!0-9-]*) printf '0' ;;
+          *) printf '%s' "$1" | sed 's/^\(-\{0,1\}\)0*\([0-9]\)/\1\2/' ;;
+        esac
+      }
+      _nh_j_ip=$(_nh_json_str "${RESOLVED_IP:-$HEALTH_IP}")
+      _nh_j_host=$(_nh_json_str "$GATEWAY_HOST")
+      _nh_j_auth=$(_nh_json_str "$AUTH_STATUS")
+      printf '{\n  "host": "%s",\n' "$_nh_j_host"
+      if [ -n "$_nh_j_ip" ]; then
+        printf '  "resolved_ip": "%s",\n' "$_nh_j_ip"
+      else
+        printf '  "resolved_ip": null,\n'
+      fi
+      printf '  "health_http": %s,\n  "ssl_verify_result": %s,\n  "catalog_http": %s,\n  "auth_status": "%s",\n  "auth_http": %s,\n  "errors": %s,\n  "warnings": %s,\n  "local_audit": [{"level": "SKIP", "message": "python3 unavailable"}]\n}\n' \
+        "$(_nh_json_int "$HEALTH_HTTP")" \
+        "$(_nh_json_int "$SSL_VERIFY")" \
+        "$(_nh_json_int "$CAT_HTTP")" \
+        "$_nh_j_auth" \
+        "$(_nh_json_int "$AUTH_HTTP")" \
+        "$(_nh_json_int "$ERRORS")" \
+        "$(_nh_json_int "$WARNINGS")"
+    fi
   else
     log_line ""
     log_line "${C_CYAN}--------------------------------------------------------------------${C_RESET}"

@@ -7,8 +7,11 @@
 #   fail    - transfer failure (exit 7), writes 000 status
 #   401|402|403|429|500 - healthy /health & public catalog, returns CURL_MODE on auth request
 #   502_gw  - gateway down on every HTTP request (HTTP 502)
-#   badssl  - /health returns 200 with ssl_verify_result=1
-#   html    - public catalog returns captive portal HTML with HTTP 200
+#   badssl     - /health returns 200 with ssl_verify_result=1
+#   html       - public catalog returns captive portal HTML with HTTP 200
+#   video_only - public catalog returns only deprecated video models
+#   data_key   - public catalog uses {"data": [...]} wrapper
+#   timeout    - simulates timeout (exit 28)
 set -eu
 
 LOG=${CURL_LOG:-/dev/null}
@@ -93,6 +96,11 @@ if [ "$MODE" = "fail" ]; then
   exit 7
 fi
 
+if [ "$MODE" = "timeout" ]; then
+  emit_fmt "000" "0"
+  exit 28
+fi
+
 if [ "$MODE" = "502_gw" ]; then
   if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
     printf '{"error":"bad gateway"}\n' >"$out"
@@ -117,6 +125,10 @@ case $target_url in
     if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
       if [ "$MODE" = "html" ]; then
         printf '<html><body>Captive Portal Login</body></html>\n' >"$out"
+      elif [ "$MODE" = "video_only" ]; then
+        printf '{"models":[{"id":"sora-video","endpoints":["/v1/videos"]}]}\n' >"$out"
+      elif [ "$MODE" = "data_key" ]; then
+        sed 's/^  "models":/  "data":/' "$FIXTURE" >"$out"
       else
         cp "$FIXTURE" "$out"
       fi

@@ -11,7 +11,7 @@ param(
     [switch]$Help
 )
 
-$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Stop"
 
 $HostName = "api.normahub.cc"
 $BaseUrl = "https://api.normahub.cc/v1"
@@ -19,6 +19,17 @@ $HealthUrl = "https://api.normahub.cc/health"
 $CatalogUrl = "https://api.normahub.cc/api/v1/public/models"
 $DocsUrl = "https://normahub.cc/docs"
 $DashboardUrl = "https://normahub.cc/dashboard"
+
+if ($KeyArg -in @("--help", "-h")) {
+    $Help = $true
+    $KeyArg = ""
+} elseif ($KeyArg -eq "--json") {
+    $Json = $true
+    $KeyArg = ""
+} elseif ($KeyArg -like "-*") {
+    Write-Error "Unknown option: $KeyArg"
+    exit 2
+}
 
 if ($Help) {
     @"
@@ -69,20 +80,77 @@ Write-Diag "NormaHub Windows Network, API Gateway & Local Config Diagnostics" Wh
 Write-Diag "Host: $HostName | Gateway: $BaseUrl | Docs: $DocsUrl" Gray
 Write-Diag "====================================================================" Cyan
 
+function Get-HttpStatusCode($Err) {
+    $ex = $Err.Exception
+    if ($null -eq $ex) { return 0 }
+    if ($ex.PSObject.Properties["Response"] -and $null -ne $ex.Response) {
+        try { return [int]$ex.Response.StatusCode } catch {}
+    }
+    return 0
+}
+
+function Remove-JsoncCommentsDiag([string]$Raw) {
+    $sb = New-Object System.Text.StringBuilder
+    $i = 0; $n = $Raw.Length; $inString = $false
+    while ($i -lt $n) {
+        $ch = $Raw[$i]
+        if ($inString) {
+            [void]$sb.Append($ch)
+            if ($ch -eq '\' -and ($i + 1) -lt $n) { [void]$sb.Append($Raw[$i + 1]); $i += 2; continue }
+            if ($ch -eq '"') { $inString = $false }
+            $i++; continue
+        }
+        if ($ch -eq '"') { $inString = $true; [void]$sb.Append($ch); $i++ }
+        elseif ($ch -eq '/' -and ($i + 1) -lt $n -and $Raw[$i + 1] -eq '/') {
+            $i += 2; while ($i -lt $n -and $Raw[$i] -ne "`n" -and $Raw[$i] -ne "`r") { $i++ }
+        } elseif ($ch -eq '/' -and ($i + 1) -lt $n -and $Raw[$i + 1] -eq '*') {
+            $i += 2; while (($i + 1) -lt $n -and -not ($Raw[$i] -eq '*' -and $Raw[$i + 1] -eq '/')) { $i++ }
+            if (($i + 1) -ge $n) { throw "Unterminated /* comment" }
+            $i += 2
+        } else { [void]$sb.Append($ch); $i++ }
+    }
+    $nc = $sb.ToString(); $out = New-Object System.Text.StringBuilder
+    $m = $nc.Length; $i = 0; $inString = $false
+    while ($i -lt $m) {
+        $ch = $nc[$i]
+        if ($inString) {
+            [void]$out.Append($ch)
+            if ($ch -eq '\' -and ($i + 1) -lt $m) { [void]$out.Append($nc[$i + 1]); $i += 2; continue }
+            if ($ch -eq '"') { $inString = $false }
+            $i++; continue
+        }
+        if ($ch -eq '"') { $inString = $true; [void]$out.Append($ch); $i++; continue }
+        if ($ch -eq ',') {
+            $j = $i + 1
+            while ($j -lt $m -and ($nc[$j] -eq ' ' -or $nc[$j] -eq "`t" -or $nc[$j] -eq "`r" -or $nc[$j] -eq "`n")) { $j++ }
+            if ($j -lt $m -and ($nc[$j] -eq '}' -or $nc[$j] -eq ']')) { $i++; continue }
+        }
+        [void]$out.Append($ch); $i++
+    }
+    return $out.ToString()
+}
+
+$ProxyEnv = @("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy") | Where-Object { [Environment]::GetEnvironmentVariable($_) }
+
 # Step 1: DNS Resolution
 try {
     $addrs = [System.Net.Dns]::GetHostAddresses($HostName)
     $ResolvedIp = $addrs[0].IPAddressToString
     Write-Diag "[1/5] DNS ($HostName): [OK] Resolved to $ResolvedIp" Green
 } catch {
-    Write-Diag "[1/5] DNS ($HostName): [FAIL] $($_.Exception.Message)" Red
-    $Errors++
+    if ($ProxyEnv.Count -gt 0) {
+        $Warnings++
+        Write-Diag "[1/5] DNS ($HostName): [WARN] Local DNS lookup failed while proxy env set ($($ProxyEnv -join ', '))" Yellow
+    } else {
+        Write-Diag "[1/5] DNS ($HostName): [FAIL] $($_.Exception.Message)" Red
+        $Errors++
+    }
 }
 
 # Step 2: TLS & /health (proxy-aware HTTP client)
 try {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $healthResp = Invoke-WebRequest -Uri $HealthUrl -Method Get -TimeoutSec 12 -UseBasicParsing
+    $healthResp = Invoke-WebRequest -Uri $HealthUrl -Method Get -TimeoutSec 12 -UseBasicParsing -ErrorAction Stop
     $sw.Stop()
     $HealthHttp = [int]$healthResp.StatusCode
     if ($HealthHttp -eq 200) {
@@ -91,18 +159,17 @@ try {
         Write-Diag "[2/5] TLS & /health: [FAIL] HTTP $HealthHttp" Red
         $Errors++
     }
-} catch [System.Net.WebException] {
-    if ($_.Exception.Response) {
-        $HealthHttp = [int]$_.Exception.Response.StatusCode
-    }
-    Write-Diag "[2/5] TLS & /health: [FAIL] $($_.Exception.Message)" Red
+} catch {
+    $HealthHttp = Get-HttpStatusCode $_
+    Write-Diag "[2/5] TLS & /health: [FAIL] HTTP $HealthHttp ($($_.Exception.Message))" Red
     $Errors++
 }
 
 # Step 3: Public Catalog
 try {
-    $cat = Invoke-RestMethod -Uri $CatalogUrl -Method Get -TimeoutSec 12
-    $count = if ($cat.models) { @($cat.models).Count } else { 0 }
+    $cat = Invoke-RestMethod -Uri $CatalogUrl -Method Get -TimeoutSec 12 -ErrorAction Stop
+    $modelsList = if ($null -ne $cat -and $cat.models) { @($cat.models) } elseif ($null -ne $cat -and $cat.data) { @($cat.data) } else { @() }
+    $count = $modelsList.Count
     if ($count -gt 0) {
         $CatalogHttp = 200
         Write-Diag "[3/5] Public Model Catalog: [OK] HTTP 200 ($count models)" Green
@@ -112,14 +179,15 @@ try {
         $Errors++
     }
 } catch {
-    Write-Diag "[3/5] Public Model Catalog: [FAIL] $($_.Exception.Message)" Red
+    $CatalogHttp = Get-HttpStatusCode $_
+    Write-Diag "[3/5] Public Model Catalog: [FAIL] HTTP $CatalogHttp ($($_.Exception.Message))" Red
     $Errors++
 }
 
 # Step 4: API Key Authentication
 if (-not [string]::IsNullOrEmpty($ApiKey)) {
     try {
-        $authResp = Invoke-WebRequest -Uri "$BaseUrl/models" -Headers @{ "Authorization" = "Bearer $ApiKey" } -TimeoutSec 12 -Method Get -UseBasicParsing
+        $authResp = Invoke-WebRequest -Uri "$BaseUrl/models" -Headers @{ "Authorization" = "Bearer $ApiKey" } -TimeoutSec 12 -Method Get -UseBasicParsing -ErrorAction Stop
         $AuthHttp = [int]$authResp.StatusCode
         if ($AuthHttp -eq 200) {
             $AuthStatus = "valid"
@@ -129,9 +197,8 @@ if (-not [string]::IsNullOrEmpty($ApiKey)) {
             Write-Diag "[4/5] API Key Auth: [FAIL] Unexpected HTTP $AuthHttp" Red
             $Errors++
         }
-    } catch [System.Net.WebException] {
-        $httpResp = $_.Exception.Response
-        $AuthHttp = if ($httpResp) { [int]$httpResp.StatusCode } else { 0 }
+    } catch {
+        $AuthHttp = Get-HttpStatusCode $_
         if ($AuthHttp -eq 401) {
             $AuthStatus = "invalid_api_key"
             Write-Diag "[4/5] API Key Auth: [FAIL] Invalid API Key (HTTP 401 Unauthorized)" Red
@@ -146,7 +213,7 @@ if (-not [string]::IsNullOrEmpty($ApiKey)) {
             Write-Diag "[4/5] API Key Auth: [FAIL] Rate limit or budget_exceeded (HTTP 429)" Red
         } else {
             $AuthStatus = "error_$AuthHttp"
-            Write-Diag "[4/5] API Key Auth: [FAIL] $($_.Exception.Message)" Red
+            Write-Diag "[4/5] API Key Auth: [FAIL] HTTP $AuthHttp ($($_.Exception.Message))" Red
         }
         $Errors++
     }
@@ -178,15 +245,19 @@ if ($env:ANTHROPIC_API_KEY) {
 }
 if (Test-Path -LiteralPath $claudeSettings) {
     try {
-        $cs = Get-Content -Raw -Encoding UTF8 -LiteralPath $claudeSettings | ConvertFrom-Json
-        if ($cs.env -and $cs.env.ANTHROPIC_BASE_URL -and ([string]$cs.env.ANTHROPIC_BASE_URL).TrimEnd("/").EndsWith("/v1")) {
-            Add-Audit "FAIL" "${claudeSettings}: ANTHROPIC_BASE_URL must NOT include /v1"
+        $csRaw = [IO.File]::ReadAllText($claudeSettings, [System.Text.Encoding]::UTF8)
+        $cs = $csRaw | ConvertFrom-Json
+        if ($cs.env -and $cs.env.ANTHROPIC_BASE_URL) {
+            $baseStr = [string]$cs.env.ANTHROPIC_BASE_URL
+            if ($baseStr.ToLowerInvariant().Contains("normahub") -and $baseStr.TrimEnd("/").EndsWith("/v1")) {
+                Add-Audit "FAIL" "${claudeSettings}: ANTHROPIC_BASE_URL must NOT include /v1"
+            }
         }
         if ($cs.env -and $cs.env.PSObject.Properties["ANTHROPIC_DEFAULT_FABLE_MODEL"]) {
             Add-Audit "WARN" "${claudeSettings}: deprecated ANTHROPIC_DEFAULT_FABLE_MODEL present; use ANTHROPIC_DEFAULT_HAIKU_MODEL"
         }
     } catch {
-        Add-Audit "FAIL" "${claudeSettings}: invalid JSON"
+        Add-Audit "FAIL" "${claudeSettings}: invalid JSON or unreadable"
     }
     if (-not (Test-Path -LiteralPath $claudeJson)) {
         Add-Audit "WARN" "$claudeJson missing (hasCompletedOnboarding: true needed to skip login prompt)"
@@ -197,9 +268,22 @@ $ocDir = if ($env:OPENCODE_CONFIG_DIR) { $env:OPENCODE_CONFIG_DIR } elseif ($env
 foreach ($name in @("opencode.json", "opencode.jsonc")) {
     $ocCfg = Join-Path $ocDir $name
     if (Test-Path -LiteralPath $ocCfg) {
-        $raw = Get-Content -Raw -Encoding UTF8 -LiteralPath $ocCfg
-        if ($raw -match '"normahub-anthropic"[\s\S]*?"baseURL"\s*:\s*"https://api\.normahub\.cc/v1"') {
-            Add-Audit "FAIL" "${ocCfg}: normahub-anthropic baseURL must NOT include /v1"
+        try {
+            $raw = [IO.File]::ReadAllText($ocCfg, [System.Text.Encoding]::UTF8)
+            if (-not [string]::IsNullOrWhiteSpace($raw)) {
+                $ocParsed = (Remove-JsoncCommentsDiag $raw) | ConvertFrom-Json
+                if ($ocParsed.provider -and $ocParsed.provider.PSObject.Properties["normahub-anthropic"]) {
+                    $ant = $ocParsed.provider."normahub-anthropic"
+                    if ($ant.options -and $ant.options.baseURL) {
+                        $antBase = [string]$ant.options.baseURL
+                        if ($antBase.ToLowerInvariant().Contains("normahub") -and $antBase.TrimEnd("/").EndsWith("/v1")) {
+                            Add-Audit "FAIL" "${ocCfg}: normahub-anthropic baseURL must NOT include /v1"
+                        }
+                    }
+                }
+            }
+        } catch {
+            Add-Audit "WARN" "${ocCfg}: invalid JSONC/JSON or unreadable"
         }
     }
 }

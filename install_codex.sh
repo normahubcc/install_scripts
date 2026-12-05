@@ -17,6 +17,7 @@ main() {
   DASHBOARD_URL="https://normahub.cc/dashboard"
 
   ACTION="install"
+  ACTION_CONFLICTS=0
   TOOL="${DEFAULT_TOOL}"
   MODEL=""
   INLINE_KEY=0
@@ -63,7 +64,7 @@ main() {
   }
 
   require_arg() {
-    if [ $# -lt 2 ] || [ -z "$2" ]; then
+    if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#-}" != "$2" ]; then
       printf 'Error: option %s requires a value.\n' "$1" >&2
       exit 2
     fi
@@ -90,7 +91,12 @@ main() {
         shift
         ;;
       --sync-models)
+        if [ "$ACTION_CONFLICTS" -ne 0 ] && [ "$ACTION" != "sync-models" ]; then
+          printf '%s\n' "Error: conflicting action flags (--sync-models, --uninstall, --restore)." >&2
+          exit 2
+        fi
         ACTION="sync-models"
+        ACTION_CONFLICTS=1
         shift
         ;;
       --skip-verify)
@@ -111,11 +117,21 @@ main() {
         shift
         ;;
       --uninstall)
+        if [ "$ACTION_CONFLICTS" -ne 0 ] && [ "$ACTION" != "uninstall" ]; then
+          printf '%s\n' "Error: conflicting action flags (--sync-models, --uninstall, --restore)." >&2
+          exit 2
+        fi
         ACTION="uninstall"
+        ACTION_CONFLICTS=1
         shift
         ;;
       --restore)
+        if [ "$ACTION_CONFLICTS" -ne 0 ] && [ "$ACTION" != "restore" ]; then
+          printf '%s\n' "Error: conflicting action flags (--sync-models, --uninstall, --restore)." >&2
+          exit 2
+        fi
         ACTION="restore"
+        ACTION_CONFLICTS=1
         shift
         ;;
       --help|-h)
@@ -141,13 +157,13 @@ main() {
     _nh_rc=$?
     restore_tty
     if [ -n "$TMP_MODELS" ]; then
-      rm -f "$TMP_MODELS"
+      rm -f -- "$TMP_MODELS"
     fi
     if [ -n "$TMP_VERIFY" ]; then
-      rm -f "$TMP_VERIFY"
+      rm -f -- "$TMP_VERIFY"
     fi
     if [ -n "$TMP_KEY" ]; then
-      rm -f "$TMP_KEY"
+      rm -f -- "$TMP_KEY"
     fi
     exit "$_nh_rc"
   }
@@ -171,29 +187,35 @@ main() {
   fi
 
   if [ -n "$MODEL" ] && { [ "$TOOL" = "all" ] || [ "$TOOL" = "auto" ]; }; then
-    if [ "$DRY_RUN" -eq 0 ] && { [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; }; then
+    if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
       printf '%s\n' "Error: --model requires a specific --tool (claude, codex, or opencode)." >&2
       exit 2
     fi
   fi
 
   _nh_tmp_dir=${TMPDIR:-/tmp}
-  _nh_tmp_dir=${_nh_tmp_dir%/}
+  _nh_tmp_prefix="${_nh_tmp_dir%/}/"
 
-  claude_dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-  claude_json=${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/.claude.json}
-  claude_json=${claude_json:-$HOME/.claude.json}
-  codex_dir=${CODEX_HOME:-$HOME/.codex}
+  _nh_home=${HOME:-}
+  claude_dir=${CLAUDE_CONFIG_DIR:-${_nh_home:+${_nh_home%/}/.claude}}
+  claude_dir=${claude_dir:-"<HOME>/.claude"}
+  claude_json=${CLAUDE_CONFIG_DIR:+${CLAUDE_CONFIG_DIR%/}/.claude.json}
+  claude_json=${claude_json:-${_nh_home:+${_nh_home%/}/.claude.json}}
+  claude_json=${claude_json:-"<HOME>/.claude.json"}
+  codex_dir=${CODEX_HOME:-${_nh_home:+${_nh_home%/}/.codex}}
+  codex_dir=${codex_dir:-"<HOME>/.codex"}
   if [ -n "${OPENCODE_CONFIG_DIR:-}" ]; then
     opencode_dir=$OPENCODE_CONFIG_DIR
   elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
-    opencode_dir="$XDG_CONFIG_HOME/opencode"
+    opencode_dir="${XDG_CONFIG_HOME%/}/opencode"
+  elif [ -n "$_nh_home" ]; then
+    opencode_dir="${_nh_home%/}/.config/opencode"
   else
-    opencode_dir="$HOME/.config/opencode"
+    opencode_dir="<HOME>/.config/opencode"
   fi
-  opencode_file="$opencode_dir/opencode.json"
-  if [ -e "$opencode_dir/opencode.jsonc" ] && [ ! -e "$opencode_file" ]; then
-    opencode_file="$opencode_dir/opencode.jsonc"
+  opencode_file="${opencode_dir%/}/opencode.json"
+  if [ -e "${opencode_dir%/}/opencode.jsonc" ] && [ ! -e "$opencode_file" ]; then
+    opencode_file="${opencode_dir%/}/opencode.jsonc"
   fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -201,23 +223,30 @@ main() {
     if [ "$_nh_dry_tools" = "auto" ]; then
       _nh_dry_tools="all"
     fi
+    _nh_verb="update"
+    case $ACTION in
+      uninstall) _nh_verb="remove NormaHub configuration from" ;;
+      restore) _nh_verb="restore latest backup for" ;;
+    esac
     printf 'dry-run: action=%s tool=%s inline_key=%s\n' "$ACTION" "$_nh_dry_tools" "$INLINE_KEY"
     case $_nh_dry_tools in
       claude|all)
-        printf 'dry-run: would update Claude Code settings in %s and %s\n' \
-          "$claude_dir/settings.json" "$claude_json"
-        printf 'dry-run: Claude catalog: %s\n' "$claude_dir/cache/gateway-models.json"
+        printf 'dry-run: would %s Claude Code settings in %s and %s\n' \
+          "$_nh_verb" "${claude_dir%/}/settings.json" "$claude_json"
+        if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
+          printf 'dry-run: Claude catalog: %s\n' "${claude_dir%/}/cache/gateway-models.json"
+        fi
         ;;
     esac
     case $_nh_dry_tools in
       codex|all)
-        printf 'dry-run: would update Codex config in %s and %s\n' \
-          "$codex_dir/config.toml" "$codex_dir/normahub-models.json"
+        printf 'dry-run: would %s Codex config in %s and %s\n' \
+          "$_nh_verb" "${codex_dir%/}/config.toml" "${codex_dir%/}/normahub-models.json"
         ;;
     esac
     case $_nh_dry_tools in
       opencode|all)
-        printf 'dry-run: would update OpenCode config in %s\n' "$opencode_file"
+        printf 'dry-run: would %s OpenCode config in %s\n' "$_nh_verb" "$opencode_file"
         ;;
     esac
     printf '%s\n' "dry-run: no network request made, no file written"
@@ -261,18 +290,21 @@ main() {
 
   if [ "$ACTION" = "install" ]; then
     if [ -n "$KEY_FILE_ARG" ]; then
-      if [ ! -r "$KEY_FILE_ARG" ]; then
+      if [ ! -r "$KEY_FILE_ARG" ] || [ -d "$KEY_FILE_ARG" ]; then
         printf 'Error: cannot read API key file: %s\n' "$KEY_FILE_ARG" >&2
         exit 1
       fi
-      IFS= read -r NORMAHUB_KEY <"$KEY_FILE_ARG" || true
+      NORMAHUB_KEY=""
+      IFS= read -r NORMAHUB_KEY <"$KEY_FILE_ARG" || [ -n "$NORMAHUB_KEY" ] || true
       NORMAHUB_KEY=$(printf '%s' "$NORMAHUB_KEY" | tr -d '\r')
     elif [ "$KEY_FROM_STDIN" -eq 1 ]; then
-      if ! IFS= read -r NORMAHUB_KEY; then
+      NORMAHUB_KEY=""
+      if IFS= read -r NORMAHUB_KEY || [ -n "$NORMAHUB_KEY" ]; then
+        NORMAHUB_KEY=$(printf '%s' "$NORMAHUB_KEY" | tr -d '\r')
+      else
         printf '%s\n' "Error: could not read the API key from stdin." >&2
         exit 1
       fi
-      NORMAHUB_KEY=$(printf '%s' "$NORMAHUB_KEY" | tr -d '\r')
     elif [ -n "${NORMAHUB_API_KEY:-}" ]; then
       NORMAHUB_KEY=$NORMAHUB_API_KEY
     elif [ -t 0 ]; then
@@ -290,9 +322,10 @@ main() {
       printf '\n' >&2
       PROMPTED_FROM_TTY=1
     else
-      # Supports piped key input (echo "$KEY" | ./install_claude.sh) AND
+      # Supports piped key input (echo "$KEY" / printf '%s') AND
       # interactive `curl ... | sh` where stdin reaches EOF after buffering main().
-      if IFS= read -r NORMAHUB_KEY; then
+      NORMAHUB_KEY=""
+      if IFS= read -r NORMAHUB_KEY || [ -n "$NORMAHUB_KEY" ]; then
         NORMAHUB_KEY=$(printf '%s' "$NORMAHUB_KEY" | tr -d '\r')
       elif [ "${NORMAHUB_NO_TTY:-0}" != "1" ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
         if ! read_key_from_tty; then
@@ -378,7 +411,7 @@ main() {
   }
 
   verify_api_key() {
-    TMP_VERIFY=$(mktemp "$_nh_tmp_dir/normahub-verify.XXXXXX")
+    TMP_VERIFY=$(mktemp "${_nh_tmp_prefix}normahub-verify.XXXXXX")
     _nh_code=$(
       curl -sS -o "$TMP_VERIFY" -w '%{http_code}' \
         --proto '=https' --proto-redir '=https' \
@@ -430,7 +463,7 @@ EOF
   fi
 
   if [ "$ACTION" = "install" ] || [ "$ACTION" = "sync-models" ]; then
-    TMP_MODELS=$(mktemp "$_nh_tmp_dir/normahub-models.XXXXXX")
+    TMP_MODELS=$(mktemp "${_nh_tmp_prefix}normahub-models.XXXXXX")
     if ! download_catalog; then
       printf 'Error: failed to download %s\n' "$API_URL" >&2
       exit 1
@@ -438,7 +471,7 @@ EOF
   fi
 
   if [ -n "$NORMAHUB_KEY" ]; then
-    TMP_KEY=$(mktemp "$_nh_tmp_dir/normahub-key.XXXXXX")
+    TMP_KEY=$(mktemp "${_nh_tmp_prefix}normahub-key.XXXXXX")
     printf '%s' "$NORMAHUB_KEY" >"$TMP_KEY"
   fi
 
@@ -458,6 +491,7 @@ import datetime as _dt
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -492,14 +526,21 @@ def eprint(message: str) -> None:
     print(message, file=sys.stderr)
 
 
+def read_text_safe(path: Path, description: str) -> str:
+    if path.is_dir():
+        raise ConfigError(f"Error: expected file at {path}, found directory.")
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"Error: cannot read {description} ({path}): {exc}") from exc
+
+
 def read_key_from_env() -> str:
     key_file = os.environ.get("NH_KEY_FILE", "").strip()
     if key_file:
         path = Path(key_file)
         try:
-            key = path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise ConfigError(f"Error: cannot read temporary key file: {exc}") from exc
+            key = read_text_safe(path, "temporary key file")
         finally:
             try:
                 path.unlink()
@@ -510,10 +551,7 @@ def read_key_from_env() -> str:
 
 
 def load_catalog_items(catalog_path: str) -> list[dict[str, Any]]:
-    try:
-        raw = Path(catalog_path).read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ConfigError(f"Error: unreadable model catalog {catalog_path}: {exc}") from exc
+    raw = read_text_safe(Path(catalog_path), "model catalog")
 
     stripped = raw.lstrip()
     if stripped.startswith("<"):
@@ -593,14 +631,31 @@ def model_supports_responses(item: dict[str, Any]) -> bool:
     return not eps or "/v1/responses" in eps
 
 
+def model_supports_text_chat(item: dict[str, Any]) -> bool:
+    eps = model_endpoints(item)
+    if not eps:
+        return True
+    return any(
+        ep in ("/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/completions")
+        for ep in eps
+    )
+
+
 def model_supports_vision(item: dict[str, Any]) -> bool:
     caps = item.get("capabilities")
     return isinstance(caps, dict) and caps.get("vision") is True
 
 
-def _version_tuple(model_id: str) -> tuple[int, ...]:
-    nums = [int(part) for part in re.findall(r"\d+", model_id)]
-    return tuple(nums)
+def _version_tuple(model_id: str) -> tuple[tuple[int, ...], int]:
+    """Extract semantic version tuple separately from trailing 8-digit release dates."""
+    date_score = 0
+    cleaned = model_id
+    date_match = re.search(r"-(?:19|20)\d{6}(?=-|$)", model_id)
+    if date_match:
+        date_score = int(date_match.group(0)[1:])
+        cleaned = model_id[: date_match.start()] + model_id[date_match.end() :]
+    nums = [int(part) for part in re.findall(r"\d+", cleaned)]
+    return (tuple(nums), date_score)
 
 
 def _rank_key(item: dict[str, Any], family_prefixes: tuple[str, ...]) -> tuple[Any, ...]:
@@ -613,10 +668,10 @@ def _rank_key(item: dict[str, Any], family_prefixes: tuple[str, ...]) -> tuple[A
             break
     pricing = item.get("pricing")
     featured = 1 if isinstance(pricing, dict) and pricing.get("is_featured") is True else 0
-    ver = _version_tuple(slug)
-    # Pad version numbers to fixed length 4 so (6, 2) > (6, 1) > (6, 0) cleanly.
+    ver, date_score = _version_tuple(slug)
+    # Pad version numbers to fixed length 4 so (4, 6) > (4, 0) cleanly even with date suffixes.
     padded_ver = (ver + (0, 0, 0, 0))[:4]
-    return (fam_score, padded_ver, featured, slug)
+    return (fam_score, padded_ver, date_score, featured, slug)
 
 
 def pick_best_model(
@@ -634,19 +689,63 @@ def pick_best_model(
     return str(best["id"]).strip()
 
 
-def resolve_target(path: Path) -> Path:
-    """Resolve symlinks cleanly so dotfile managers (Stow/Chezmoi) are preserved."""
+def _home_path() -> Path | None:
+    raw = os.environ.get("HOME", "").strip()
+    if raw:
+        return Path(raw)
+    try:
+        return Path.home()
+    except RuntimeError:
+        return None
+
+
+def _allowed_roots(extra_dir: Path | None = None) -> tuple[Path, ...]:
+    roots: list[Path] = []
+    if extra_dir is not None:
+        roots.append(Path(os.path.realpath(extra_dir)))
+    home = _home_path()
+    if home is not None:
+        roots.append(Path(os.path.realpath(home)))
+    return tuple(roots)
+
+
+def resolve_target(path: Path, allowed_roots: tuple[Path, ...] | None = None) -> Path:
+    """Resolve dotfile symlinks while rejecting targets pointing outside allowed roots."""
     if path.is_symlink():
-        return Path(os.path.realpath(path))
+        resolved = Path(os.path.realpath(path))
+        roots = allowed_roots if allowed_roots is not None else _allowed_roots(path.parent)
+        if not any(resolved == root or resolved.is_relative_to(root) for root in roots):
+            raise ConfigError(
+                f"Error: refusing to follow symlink outside allowed directories: {path} -> {resolved}"
+            )
+        return resolved
     return path
 
 
-def write_atomic(path: Path, text: str, mode: int = 0o600) -> None:
-    target = resolve_target(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=".normahub-", suffix=".tmp", dir=str(target.parent)
-    )
+def _assert_safe_dir_chain(path: Path, stop_at: Path | None = None) -> None:
+    for parent in (path, *path.parents):
+        if stop_at is not None and parent == stop_at:
+            break
+        if parent.is_symlink():
+            raise ConfigError(f"Error: refusing symlink directory {parent}")
+
+
+def write_atomic(
+    path: Path,
+    text: str,
+    mode: int = 0o600,
+    allowed_roots: tuple[Path, ...] | None = None,
+) -> None:
+    target = resolve_target(path, allowed_roots=allowed_roots)
+    if target.is_dir():
+        raise ConfigError(f"Error: expected config file at {path}, found directory.")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".normahub-", suffix=".tmp", dir=str(target.parent)
+        )
+    except OSError as exc:
+        raise ConfigError(f"Error: cannot write {path}: {exc}") from exc
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
@@ -654,6 +753,12 @@ def write_atomic(path: Path, text: str, mode: int = 0o600) -> None:
             os.fsync(handle.fileno())
         os.chmod(tmp_name, mode)
         os.replace(tmp_name, target)
+    except OSError as exc:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise ConfigError(f"Error: cannot write {path}: {exc}") from exc
     except BaseException:
         try:
             os.unlink(tmp_name)
@@ -662,43 +767,85 @@ def write_atomic(path: Path, text: str, mode: int = 0o600) -> None:
         raise
 
 
+def _next_backup_path(backup_dir: Path, backup_tag: str, suffix: str) -> Path:
+    ts = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+    candidate = backup_dir / f"{backup_tag}.{ts}{suffix}"
+    idx = 1
+    while os.path.lexists(candidate):
+        candidate = backup_dir / f"{backup_tag}.{ts}.{idx}{suffix}"
+        idx += 1
+    return candidate
+
+
 def write_with_backup(
     path: Path,
     text: str,
     backup_dir: Path,
     backup_tag: str,
     mode: int = 0o600,
+    allowed_roots: tuple[Path, ...] | None = None,
+    is_uninstall: bool = False,
 ) -> bool:
-    """Write atomically; create a timestamped 0600 backup if existing bytes changed."""
-    target = resolve_target(path)
-    if target.exists():
-        try:
-            existing = target.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise ConfigError(f"Error: cannot read {path}: {exc}") from exc
+    """Write atomically; create a unique 0600 backup if existing bytes changed."""
+    target = resolve_target(path, allowed_roots=allowed_roots)
+    if os.path.lexists(target) and target.exists():
+        existing = read_text_safe(target, str(path))
         if existing == text:
+            try:
+                if stat.S_IMODE(target.stat().st_mode) != mode:
+                    os.chmod(target, mode)
+            except OSError as exc:
+                raise ConfigError(f"Error: cannot set permissions on {path}: {exc}") from exc
             return False
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(backup_dir, 0o700)
-        ts = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        bak_path = backup_dir / f"{backup_tag}.{ts}.bak"
-        write_atomic(bak_path, existing, mode=0o600)
-    write_atomic(path, text, mode=mode)
+        if backup_dir.is_symlink():
+            raise ConfigError(f"Error: refusing symlink backup directory {backup_dir}")
+        try:
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(backup_dir, 0o700)
+        except OSError as exc:
+            raise ConfigError(f"Error: cannot prepare backup directory {backup_dir}: {exc}") from exc
+        suffix = ".pre-uninstall.bak" if is_uninstall else ".bak"
+        bak_path = _next_backup_path(backup_dir, backup_tag, suffix)
+        write_atomic(bak_path, existing, mode=0o600, allowed_roots=(Path(os.path.realpath(backup_dir)),))
+    write_atomic(path, text, mode=mode, allowed_roots=allowed_roots)
     return True
 
 
-def restore_latest_backup(backup_dir: Path, mapping: dict[str, Path]) -> list[str]:
+def _restore_candidates(backup_dir: Path, tag: str) -> list[Path]:
+    if backup_dir.is_symlink() or not backup_dir.is_dir():
+        return []
+    return sorted(
+        p
+        for p in backup_dir.glob(f"{tag}.*.bak")
+        if not p.name.endswith(".pre-uninstall.bak")
+    )
+
+
+def restore_latest_backup(
+    backup_dir: Path,
+    mapping: dict[str, Path],
+    allowed_roots: tuple[Path, ...] | None = None,
+) -> list[str]:
+    if backup_dir.is_symlink():
+        raise ConfigError(f"Error: refusing symlink backup directory {backup_dir}")
     restored: list[str] = []
     if not backup_dir.is_dir():
         return restored
     for tag, dest in mapping.items():
-        candidates = sorted(backup_dir.glob(f"{tag}.*.bak"))
+        candidates = _restore_candidates(backup_dir, tag)
         if not candidates:
             continue
         latest = candidates[-1]
-        content = latest.read_text(encoding="utf-8")
-        write_atomic(dest, content, mode=0o600)
-        restored.append(f"{dest} <- {latest.name}")
+        if latest.is_symlink():
+            raise ConfigError(f"Error: refusing symlink backup file {latest}")
+        content = read_text_safe(latest, f"backup {latest.name}")
+        write_atomic(dest, content, mode=0o600, allowed_roots=allowed_roots)
+        applied_name = latest.name
+        try:
+            latest.rename(latest.with_name(f"{latest.name}.restored"))
+        except OSError:
+            pass
+        restored.append(f"{dest} <- {applied_name}")
     return restored
 
 
@@ -776,14 +923,15 @@ def strip_jsonc(raw: str) -> str:
     return "".join(cleaned)
 
 
-def load_json_object(path: Path, allow_jsonc: bool = False) -> dict[str, Any]:
-    target = resolve_target(path)
-    if not target.exists():
+def load_json_object(
+    path: Path,
+    allow_jsonc: bool = False,
+    allowed_roots: tuple[Path, ...] | None = None,
+) -> dict[str, Any]:
+    target = resolve_target(path, allowed_roots=allowed_roots)
+    if not os.path.lexists(target) or not target.exists():
         return {}
-    try:
-        raw = target.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ConfigError(f"Error: cannot read {path}: {exc}") from exc
+    raw = read_text_safe(target, str(path))
     if not raw.strip():
         return {}
     try:
@@ -808,7 +956,6 @@ def _scan_multiline_delimiter(line: str, active_delim: str | None) -> str | None
         if active_delim is not None:
             if line[i : i + 3] == active_delim:
                 if active_delim == '"""':
-                    # Count preceding backslashes to detect escaped quotes.
                     bs = 0
                     j = i - 1
                     while j >= 0 and line[j] == "\\":
@@ -848,57 +995,210 @@ def _scan_multiline_delimiter(line: str, active_delim: str | None) -> str | None
     return active_delim
 
 
-def _strip_toml_comment(line: str) -> str:
-    in_quote: str | None = None
+def _strip_toml_comment(line: str, active_delim: str | None = None) -> tuple[str, str | None]:
+    """Strip # comments outside single-line and triple-quoted TOML strings."""
     i = 0
-    while i < len(line):
+    n = len(line)
+    in_quote: str | None = None
+    while i < n:
+        if active_delim is not None:
+            if line[i : i + 3] == active_delim:
+                if active_delim == '"""':
+                    bs = 0
+                    j = i - 1
+                    while j >= 0 and line[j] == "\\":
+                        bs += 1
+                        j -= 1
+                    if bs % 2 == 1:
+                        i += 1
+                        continue
+                active_delim = None
+                i += 3
+                continue
+            if active_delim == '"""' and line[i] == "\\":
+                i += 2
+                continue
+            i += 1
+            continue
+
         ch = line[i]
-        if in_quote:
+        if in_quote is not None:
             if ch == "\\" and in_quote == '"':
                 i += 2
                 continue
             if ch == in_quote:
                 in_quote = None
-        else:
-            if ch in ('"', "'"):
-                in_quote = ch
-            elif ch == "#":
-                return line[:i]
+            i += 1
+            continue
+
+        if ch == "#":
+            return line[:i], None
+        if line[i : i + 3] in ('"""', "'''"):
+            active_delim = line[i : i + 3]
+            i += 3
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
         i += 1
-    return line
+    return line, active_delim
+
+
+def _parse_header_info(stripped_no_comment: str) -> tuple[str, bool] | None:
+    if not (stripped_no_comment.startswith("[") and stripped_no_comment.endswith("]")):
+        return None
+    is_array = stripped_no_comment.startswith("[[") and stripped_no_comment.endswith("]]")
+    inner = stripped_no_comment[2:-2].strip() if is_array else stripped_no_comment[1:-1].strip()
+    parts = [p.strip().strip('"').strip("'") for p in inner.split(".")]
+    name = ".".join(p for p in parts if p)
+    return (name, is_array) if name else None
 
 
 def _parse_table_header(stripped_no_comment: str) -> str | None:
-    if not (stripped_no_comment.startswith("[") and stripped_no_comment.endswith("]")):
-        return None
-    inner = stripped_no_comment[1:-1].strip()
-    if inner.startswith("[") and inner.endswith("]"):
-        inner = inner[1:-1].strip()
-    parts = [p.strip().strip('"').strip("'") for p in inner.split(".")]
-    return ".".join(p for p in parts if p)
+    info = _parse_header_info(stripped_no_comment)
+    return info[0] if info is not None else None
 
 
-def _strip_normahub_codex_toml(text: str) -> str:
-    """Safely strip NormaHub markers, root keys, and normahub provider subtables."""
+def _bracket_delta_outside_strings(line: str, active_delim: str | None = None) -> tuple[int, bool, str | None]:
+    """Return net ([ - ], brace_delta? handled separately) via tuple, unclosed string, active_delim."""
+    in_q: str | None = None
+    delta = 0
+    i = 0
+    n = len(line)
+    while i < n:
+        if active_delim is not None:
+            if line[i : i + 3] == active_delim:
+                if active_delim == '"""':
+                    bs = 0
+                    j = i - 1
+                    while j >= 0 and line[j] == "\\":
+                        bs += 1
+                        j -= 1
+                    if bs % 2 == 1:
+                        i += 1
+                        continue
+                active_delim = None
+                i += 3
+                continue
+            if active_delim == '"""' and line[i] == "\\":
+                i += 2
+                continue
+            i += 1
+            continue
+        ch = line[i]
+        if in_q is not None:
+            if ch == "\\" and in_q == '"':
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = None
+            i += 1
+            continue
+        if ch == "#":
+            break
+        if line[i : i + 3] in ('"""', "'''"):
+            active_delim = line[i : i + 3]
+            i += 3
+            continue
+        if ch in ('"', "'"):
+            in_q = ch
+        elif ch == "[":
+            delta += 1
+        elif ch == "]":
+            delta -= 1
+        i += 1
+    return delta, in_q is not None, active_delim
+
+
+def _root_codex_provider(text: str) -> str:
+    try:
+        import tomllib
+
+        data = tomllib.loads(text)
+        prov = data.get("model_provider")
+        return prov.strip() if isinstance(prov, str) else ""
+    except Exception:
+        pass
+    active_delim: str | None = None
+    for line in text.splitlines():
+        no_c, active_delim = _strip_toml_comment(line, active_delim)
+        s = no_c.strip()
+        if not s:
+            continue
+        if _parse_header_info(s) is not None:
+            break
+        m = re.match(r'^model_provider\s*=\s*"([^"]*)"', s)
+        if m:
+            return m.group(1).strip()
+        m2 = re.match(r"^model_provider\s*=\s*'([^']*)'", s)
+        if m2:
+            return m2.group(1).strip()
+    return ""
+
+
+def _strip_normahub_codex_toml(text: str, strip_root_keys: bool = True) -> str:
+    """Safely strip NormaHub markers, root keys, dotted keys, and normahub subtables."""
     lines = text.splitlines(keepends=True)
     kept: list[str] = []
     active_delim: str | None = None
+    bracket_depth = 0
     in_marker_block: str | None = None
     skip_normahub_table = False
+    skip_inline_braces = 0
+    current_table = ""
     seen_first_table = False
+
+    def _count_braces(s: str) -> int:
+        depth = 0
+        in_q: str | None = None
+        idx = 0
+        while idx < len(s):
+            c = s[idx]
+            if in_q is not None:
+                if c == "\\" and in_q == '"':
+                    idx += 2
+                    continue
+                if c == in_q:
+                    in_q = None
+            else:
+                if c == "#":
+                    break
+                if c in ('"', "'"):
+                    in_q = c
+                elif c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+            idx += 1
+        return depth
 
     for line in lines:
         if active_delim is not None:
-            if not (in_marker_block or skip_normahub_table):
+            if not (in_marker_block or skip_normahub_table or skip_inline_braces > 0):
                 kept.append(line)
-            active_delim = _scan_multiline_delimiter(line, active_delim)
+            if skip_inline_braces > 0:
+                _, active_delim = _strip_toml_comment(line, active_delim)
+            else:
+                delta, _, active_delim = _bracket_delta_outside_strings(line, active_delim)
+                if active_delim is None:
+                    bracket_depth = max(0, bracket_depth + delta)
+            continue
+
+        if skip_inline_braces > 0:
+            skip_inline_braces = max(0, skip_inline_braces + _count_braces(line))
             continue
 
         stripped = line.strip()
         if in_marker_block is not None:
             if stripped == in_marker_block:
                 in_marker_block = None
-            continue
+                continue
+            no_c_tmp, next_delim = _strip_toml_comment(line, None)
+            if _parse_header_info(no_c_tmp.strip()) is not None:
+                # Guard against corrupted missing END marker: do not delete subsequent user tables.
+                in_marker_block = None
+            else:
+                active_delim = next_delim
+                continue
 
         if stripped == CODEX_ROOT_BEGIN:
             in_marker_block = CODEX_ROOT_END
@@ -907,96 +1207,127 @@ def _strip_normahub_codex_toml(text: str) -> str:
             in_marker_block = CODEX_PROVIDER_END
             continue
 
-        no_comment = _strip_toml_comment(line).strip()
-        table_name = _parse_table_header(no_comment)
-        if table_name is not None:
-            seen_first_table = True
-            if table_name == "model_providers.normahub" or table_name.startswith(
-                "model_providers.normahub."
-            ):
-                skip_normahub_table = True
+        no_comment_raw, next_delim = _strip_toml_comment(line, None)
+        no_comment = no_comment_raw.strip()
+
+        if bracket_depth == 0:
+            header_info = _parse_header_info(no_comment)
+            if header_info is not None:
+                table_name, _ = header_info
+                seen_first_table = True
+                current_table = table_name
+                if table_name == "model_providers.normahub" or table_name.startswith(
+                    "model_providers.normahub."
+                ):
+                    skip_normahub_table = True
+                    continue
+                skip_normahub_table = False
+                kept.append(line)
                 continue
-            skip_normahub_table = False
-            kept.append(line)
-            continue
 
         if skip_normahub_table:
-            active_delim = _scan_multiline_delimiter(line, None)
+            active_delim = next_delim
             continue
 
-        if not seen_first_table and "=" in no_comment:
-            key_part = no_comment.split("=", 1)[0].strip().strip('"').strip("'")
-            if key_part in CODEX_ROOT_KEYS:
-                active_delim = _scan_multiline_delimiter(line, None)
+        if bracket_depth == 0 and "=" in no_comment:
+            key_part = no_comment.split("=", 1)[0].strip()
+            norm_key = ".".join(p.strip().strip('"').strip("'") for p in key_part.split("."))
+            is_normahub_dotted = (
+                norm_key == "model_providers.normahub"
+                or norm_key.startswith("model_providers.normahub.")
+                or (
+                    current_table == "model_providers"
+                    and (norm_key == "normahub" or norm_key.startswith("normahub."))
+                )
+            )
+            if is_normahub_dotted:
+                val_part = no_comment.split("=", 1)[1]
+                br_delta = _count_braces(val_part)
+                if br_delta > 0:
+                    skip_inline_braces = br_delta
+                active_delim = next_delim
+                continue
+            if strip_root_keys and not seen_first_table and norm_key in CODEX_ROOT_KEYS:
+                active_delim = next_delim
                 continue
 
         kept.append(line)
-        active_delim = _scan_multiline_delimiter(line, None)
+        delta, _, active_delim = _bracket_delta_outside_strings(line, None)
+        if active_delim is None:
+            bracket_depth = max(0, bracket_depth + delta)
 
     return "".join(kept)
-
-
-def _bracket_delta_outside_strings(line: str) -> tuple[int, bool]:
-    """Return net [ - ] balance and unclosed single-line string flag outside TOML comments."""
-    in_q: str | None = None
-    delta = 0
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        if in_q is not None:
-            if ch == "\\" and in_q == '"':
-                i += 2
-                continue
-            if ch == in_q:
-                in_q = None
-        else:
-            if ch == "#":
-                break
-            if ch in ('"', "'"):
-                in_q = ch
-            elif ch == "[":
-                delta += 1
-            elif ch == "]":
-                delta -= 1
-        i += 1
-    return delta, in_q is not None
 
 
 def validate_toml_basic(text: str) -> None:
     """Pure-Python structural TOML fallback validator for Python < 3.11."""
     active_delim: str | None = None
     bracket_depth = 0
+    brace_depth = 0
     seen_keys: dict[str, set[str]] = {"": set()}
     current_table = ""
 
+    def _count_braces(s: str) -> int:
+        d = 0
+        q: str | None = None
+        k = 0
+        while k < len(s):
+            c = s[k]
+            if q:
+                if c == "\\" and q == '"':
+                    k += 2
+                    continue
+                if c == q:
+                    q = None
+            else:
+                if c == "#":
+                    break
+                if c in ('"', "'"):
+                    q = c
+                elif c == "{":
+                    d += 1
+                elif c == "}":
+                    d -= 1
+            k += 1
+        return d
+
     for lineno, line in enumerate(text.splitlines(), start=1):
         if active_delim is not None:
-            active_delim = _scan_multiline_delimiter(line, active_delim)
-            continue
-
-        if bracket_depth > 0:
-            active_delim = _scan_multiline_delimiter(line, None)
+            delta, _, active_delim = _bracket_delta_outside_strings(line, active_delim)
             if active_delim is None:
-                delta, unclosed = _bracket_delta_outside_strings(line)
-                if unclosed:
-                    raise ConfigError(f"Error: unterminated string in config.toml line {lineno}")
                 bracket_depth += delta
-            if bracket_depth < 0:
-                raise ConfigError(f"Error: unmatched ']' in config.toml line {lineno}")
+                if bracket_depth < 0:
+                    raise ConfigError(f"Error: unmatched ']' in config.toml line {lineno}")
             continue
 
-        no_c = _strip_toml_comment(line).strip()
+        if bracket_depth > 0 or brace_depth > 0:
+            delta, unclosed, active_delim = _bracket_delta_outside_strings(line, None)
+            if active_delim is None and unclosed:
+                raise ConfigError(f"Error: unterminated string in config.toml line {lineno}")
+            bracket_depth += delta
+            if active_delim is None:
+                brace_depth += _count_braces(line)
+            if bracket_depth < 0 or brace_depth < 0:
+                raise ConfigError(f"Error: unmatched bracket/brace in config.toml line {lineno}")
+            continue
+
+        no_c_raw, next_delim = _strip_toml_comment(line, None)
+        no_c = no_c_raw.strip()
         if not no_c:
             continue
 
         if no_c.startswith("["):
             if not no_c.endswith("]"):
                 raise ConfigError(f"Error: invalid TOML table header at line {lineno}: {no_c}")
-            table_name = _parse_table_header(no_c)
-            if not table_name:
+            header_info = _parse_header_info(no_c)
+            if header_info is None:
                 raise ConfigError(f"Error: empty TOML table name at line {lineno}")
+            table_name, is_array = header_info
             current_table = table_name
-            seen_keys.setdefault(current_table, set())
+            if is_array:
+                seen_keys[current_table] = set()
+            else:
+                seen_keys.setdefault(current_table, set())
             continue
 
         if "=" not in no_c:
@@ -1016,16 +1347,16 @@ def validate_toml_basic(text: str) -> None:
         if not val:
             raise ConfigError(f"Error: missing value for '{key}' at line {lineno}")
 
-        active_delim = _scan_multiline_delimiter(val, None)
+        delta, unclosed, active_delim = _bracket_delta_outside_strings(val, None)
         if active_delim is None:
-            delta, unclosed = _bracket_delta_outside_strings(val)
             if unclosed:
                 raise ConfigError(f"Error: unterminated string at line {lineno}")
             bracket_depth += delta
-            if bracket_depth < 0:
+            brace_depth += _count_braces(val)
+            if bracket_depth < 0 or brace_depth < 0:
                 raise ConfigError(f"Error: unmatched ']' at line {lineno}")
 
-    if active_delim is not None or bracket_depth != 0:
+    if active_delim is not None or bracket_depth != 0 or brace_depth != 0:
         raise ConfigError("Error: unterminated multiline string or array in config.toml.")
 
 
@@ -1042,20 +1373,77 @@ def validate_toml(text: str) -> None:
 
 
 def toml_string(value: str) -> str:
-    return json.dumps(str(value), ensure_ascii=False)
+    out: list[str] = ['"']
+    escapes = {
+        "\b": r"\b",
+        "\t": r"\t",
+        "\n": r"\n",
+        "\f": r"\f",
+        "\r": r"\r",
+        '"': r"\"",
+        "\\": r"\\",
+    }
+    for ch in str(value):
+        if ch in escapes:
+            out.append(escapes[ch])
+        else:
+            code = ord(ch)
+            if code < 0x20 or code == 0x7F:
+                out.append(f"\\u{code:04X}")
+            else:
+                out.append(ch)
+    out.append('"')
+    return "".join(out)
 
 
 # --- Tool configurators ------------------------------------------------------
 
 
+def _require_home(tool_name: str, env_hint: str) -> Path:
+    home = _home_path()
+    if home is None:
+        raise ConfigError(
+            f"Error: HOME is unset and {env_hint} is not configured for {tool_name}."
+        )
+    return home
+
+
 def _claude_paths() -> tuple[Path, Path, Path, Path, Path]:
     cfg_env = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
-    claude_dir = Path(cfg_env) if cfg_env else Path.home() / ".claude"
+    if cfg_env:
+        claude_dir = Path(cfg_env)
+        claude_json = claude_dir / ".claude.json"
+    else:
+        home = _require_home("Claude", "CLAUDE_CONFIG_DIR")
+        claude_dir = home / ".claude"
+        claude_json = home / ".claude.json"
     settings_file = claude_dir / "settings.json"
     catalog_file = claude_dir / "cache" / "gateway-models.json"
-    claude_json = (Path(cfg_env) / ".claude.json") if cfg_env else (Path.home() / ".claude.json")
     backup_dir = claude_dir / ".normahub-backups"
     return claude_dir, settings_file, catalog_file, claude_json, backup_dir
+
+
+def _collect_claude_models(items: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
+    models: list[str] = []
+    model_items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        model_id = item.get("id")
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        model_id = model_id.strip()
+        if model_id in seen:
+            continue
+        if not is_claude_model(model_id):
+            continue
+        if is_media_model(model_id, item):
+            continue
+        if not model_supports_messages(item):
+            continue
+        seen.add(model_id)
+        models.append(model_id)
+        model_items.append({"id": model_id, **item})
+    return models, model_items
 
 
 def configure_claude(
@@ -1063,62 +1451,69 @@ def configure_claude(
     api_key: str,
     items: list[dict[str, Any]],
     requested_model: str,
-) -> None:
+    allow_missing_backup: bool = False,
+) -> bool:
     claude_dir, settings_file, catalog_file, claude_json, backup_dir = _claude_paths()
+    roots = _allowed_roots(claude_dir)
     backup_map = {"settings.json": settings_file, "claude.json": claude_json}
 
     if action == "restore":
-        restored = restore_latest_backup(backup_dir, backup_map)
+        restored = restore_latest_backup(backup_dir, backup_map, allowed_roots=roots)
         if not restored:
+            if allow_missing_backup:
+                return False
             raise ConfigError(f"Error: no Claude backups found in {backup_dir}")
         for entry in restored:
             print(f"Restored Claude config: {entry}")
-        return
+        return True
 
     if action == "uninstall":
-        if settings_file.exists():
-            settings = load_json_object(settings_file)
+        if os.path.lexists(settings_file) and settings_file.exists():
+            settings = load_json_object(settings_file, allowed_roots=roots)
+            changed = False
             env = settings.get("env")
+            is_normahub_claude = False
             if isinstance(env, dict):
-                for key in CLAUDE_ENV_KEYS:
-                    env.pop(key, None)
-                if not env:
-                    settings.pop("env", None)
+                base_val = str(env.get("ANTHROPIC_BASE_URL", ""))
+                tok_val = str(env.get("ANTHROPIC_AUTH_TOKEN", ""))
+                is_normahub_claude = (
+                    "normahub" in base_val.lower() or tok_val.startswith("nr_hub_")
+                )
+                if is_normahub_claude:
+                    for key in CLAUDE_ENV_KEYS:
+                        if key in env:
+                            env.pop(key, None)
+                            changed = True
+                    if not env and "env" in settings:
+                        settings.pop("env", None)
+                        changed = True
             model_val = settings.get("model")
-            if isinstance(model_val, str) and model_val.startswith("claude-"):
+            if is_normahub_claude and isinstance(model_val, str) and model_val.startswith("claude-"):
                 settings.pop("model", None)
-            write_with_backup(
-                settings_file,
-                json.dumps(settings, ensure_ascii=False, indent=2) + "\n",
-                backup_dir,
-                "settings.json",
-            )
-            print(f"Removed NormaHub Claude configuration from {settings_file}")
-        if catalog_file.exists():
-            catalog_file.unlink()
+                changed = True
+            if changed:
+                write_with_backup(
+                    settings_file,
+                    json.dumps(settings, ensure_ascii=False, indent=2) + "\n",
+                    backup_dir,
+                    "settings.json",
+                    allowed_roots=roots,
+                    is_uninstall=True,
+                )
+                print(f"Removed NormaHub Claude configuration from {settings_file}")
+        if os.path.lexists(catalog_file):
+            try:
+                catalog_file.unlink()
+            except OSError as exc:
+                raise ConfigError(f"Error: cannot remove {catalog_file}: {exc}") from exc
             print(f"Removed {catalog_file}")
-        return
+        return True
 
-    models = []
-    model_items: list[dict[str, Any]] = []
-    for item in items:
-        model_id = item.get("id")
-        if not isinstance(model_id, str) or not model_id.strip():
-            continue
-        model_id = model_id.strip()
-        if not is_claude_model(model_id):
-            continue
-        if is_media_model(model_id, item):
-            continue
-        if not model_supports_messages(item):
-            continue
-        models.append(model_id)
-        model_items.append({"id": model_id, **item})
-
+    models, model_items = _collect_claude_models(items)
     if not models:
         raise ConfigError("Error: NormaHub catalog contains no valid Claude /v1/messages models.")
 
-    settings = load_json_object(settings_file)
+    settings = load_json_object(settings_file, allowed_roots=roots)
     env = settings.get("env")
     if not isinstance(env, dict):
         env = {}
@@ -1129,7 +1524,9 @@ def configure_claude(
             "[WARN] ANTHROPIC_API_KEY is set and may conflict with NormaHub ANTHROPIC_AUTH_TOKEN."
         )
 
-    effective_key = api_key or str(env.get("ANTHROPIC_AUTH_TOKEN", "")).strip()
+    raw_auth = env.get("ANTHROPIC_AUTH_TOKEN")
+    existing_auth = raw_auth.strip() if isinstance(raw_auth, str) else ""
+    effective_key = api_key or existing_auth
     if not effective_key:
         raise ConfigError(
             "Error: no existing Claude ANTHROPIC_AUTH_TOKEN found; run install with an API key."
@@ -1169,22 +1566,27 @@ def configure_claude(
         default_model = best_sonnet or best_opus or models[0]
     settings["model"] = default_model
 
-    claude_dir.mkdir(parents=True, exist_ok=True)
-    catalog_file.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        claude_dir.mkdir(parents=True, exist_ok=True)
+        catalog_file.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ConfigError(f"Error: cannot create Claude directory {claude_dir}: {exc}") from exc
 
     write_with_backup(
         settings_file,
         json.dumps(settings, ensure_ascii=False, indent=2) + "\n",
         backup_dir,
         "settings.json",
+        allowed_roots=roots,
     )
     write_atomic(
         catalog_file,
         json.dumps({"data": [{"id": model} for model in models]}, ensure_ascii=False, indent=2)
         + "\n",
+        allowed_roots=roots,
     )
 
-    onboarding = load_json_object(claude_json)
+    onboarding = load_json_object(claude_json, allowed_roots=roots)
     if onboarding.get("hasCompletedOnboarding") is not True:
         onboarding["hasCompletedOnboarding"] = True
         write_with_backup(
@@ -1192,72 +1594,115 @@ def configure_claude(
             json.dumps(onboarding, ensure_ascii=False, indent=2) + "\n",
             backup_dir,
             "claude.json",
+            allowed_roots=roots,
         )
 
     print(f"Configured {len(models)} NormaHub Claude model(s) in {settings_file}")
     print(f"Default model: {default_model}")
+    return True
 
 
 def _codex_paths() -> tuple[Path, Path, Path, Path]:
     codex_env = os.environ.get("CODEX_HOME", "").strip()
-    codex_dir = Path(codex_env) if codex_env else Path.home() / ".codex"
+    codex_dir = Path(codex_env) if codex_env else (_require_home("Codex", "CODEX_HOME") / ".codex")
     config_file = codex_dir / "config.toml"
     catalog_file = codex_dir / "normahub-models.json"
     backup_dir = codex_dir / ".normahub-backups"
     return codex_dir, config_file, catalog_file, backup_dir
 
 
+def _unescape_toml_basic(raw: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    escapes = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in escapes:
+                out.append(escapes[nxt])
+                i += 2
+                continue
+            if nxt == "u" and i + 5 < n:
+                try:
+                    out.append(chr(int(raw[i + 2 : i + 6], 16)))
+                    i += 6
+                    continue
+                except ValueError:
+                    pass
+            if nxt == "U" and i + 9 < n:
+                try:
+                    out.append(chr(int(raw[i + 2 : i + 10], 16)))
+                    i += 10
+                    continue
+                except ValueError:
+                    pass
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _extract_existing_codex_bearer(text: str) -> str:
-    match = re.search(
-        r'(?m)^\s*experimental_bearer_token\s*=\s*"([^"\\]*(?:\\.[^"\\]*)*)"',
-        text,
-    )
-    return match.group(1) if match else ""
+    try:
+        import tomllib
+
+        data = tomllib.loads(text)
+        providers = data.get("model_providers")
+        if isinstance(providers, dict):
+            nh = providers.get("normahub")
+            if isinstance(nh, dict):
+                tok = nh.get("experimental_bearer_token")
+                if isinstance(tok, str):
+                    return tok
+                return ""
+    except Exception:
+        pass
+
+    # Fallback scoped section scanner for Python < 3.11 (tracks multiline strings & [tables]).
+    active_delim: str | None = None
+    in_normahub = False
+    for line in text.splitlines():
+        if active_delim is not None:
+            _, active_delim = _strip_toml_comment(line, active_delim)
+            continue
+        no_c_raw, active_delim = _strip_toml_comment(line, None)
+        no_c = no_c_raw.strip()
+        if not no_c:
+            continue
+        header_info = _parse_header_info(no_c)
+        if header_info is not None:
+            in_normahub = header_info[0] == "model_providers.normahub"
+            continue
+        if in_normahub:
+            m = re.match(r'^experimental_bearer_token\s*=\s*"([^"\\]*(?:\\.[^"\\]*)*)"', no_c)
+            if m:
+                return _unescape_toml_basic(m.group(1))
+            m_lit = re.match(r"^experimental_bearer_token\s*=\s*'([^']*)'", no_c)
+            if m_lit:
+                return m_lit.group(1)
+    return ""
 
 
-def configure_codex(
-    action: str,
-    api_key: str,
+def _collect_codex_models(
     items: list[dict[str, Any]],
-    requested_model: str,
-    inline_key: bool,
-) -> None:
-    codex_dir, config_file, catalog_file, backup_dir = _codex_paths()
-    backup_map = {"config.toml": config_file}
-
-    if action == "restore":
-        restored = restore_latest_backup(backup_dir, backup_map)
-        if not restored:
-            raise ConfigError(f"Error: no Codex backups found in {backup_dir}")
-        for entry in restored:
-            print(f"Restored Codex config: {entry}")
-        return
-
-    if action == "uninstall":
-        if config_file.exists():
-            raw_text = resolve_target(config_file).read_text(encoding="utf-8")
-            cleaned = _strip_normahub_codex_toml(raw_text).strip()
-            final_text = (cleaned + "\n") if cleaned else ""
-            validate_toml(final_text)
-            write_with_backup(config_file, final_text, backup_dir, "config.toml")
-            print(f"Removed NormaHub Codex configuration from {config_file}")
-        if catalog_file.exists():
-            catalog_file.unlink()
-            print(f"Removed {catalog_file}")
-        return
-
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     catalog: list[dict[str, Any]] = []
     valid_items: list[dict[str, Any]] = []
+    seen: set[str] = set()
     priority = 0
     for item in items:
         model_id = item.get("id")
         if not isinstance(model_id, str) or not model_id.strip():
             continue
         model_id = model_id.strip()
+        if model_id in seen:
+            continue
         if is_claude_model(model_id) or is_media_model(model_id, item):
             continue
         if not model_supports_responses(item):
             continue
+        seen.add(model_id)
         priority += 1
         context = item.get("context_window")
         context = context if isinstance(context, int) and not isinstance(context, bool) and context > 0 else None
@@ -1298,7 +1743,59 @@ def configure_codex(
             }
         )
         valid_items.append({"id": model_id, **item})
+    return catalog, valid_items
 
+
+def configure_codex(
+    action: str,
+    api_key: str,
+    items: list[dict[str, Any]],
+    requested_model: str,
+    inline_key: bool,
+    allow_missing_backup: bool = False,
+) -> bool:
+    codex_dir, config_file, catalog_file, backup_dir = _codex_paths()
+    roots = _allowed_roots(codex_dir)
+    backup_map = {"config.toml": config_file}
+
+    if action == "restore":
+        restored = restore_latest_backup(backup_dir, backup_map, allowed_roots=roots)
+        if not restored:
+            if allow_missing_backup:
+                return False
+            raise ConfigError(f"Error: no Codex backups found in {backup_dir}")
+        for entry in restored:
+            print(f"Restored Codex config: {entry}")
+        return True
+
+    if action == "uninstall":
+        if os.path.lexists(config_file) and config_file.exists():
+            target = resolve_target(config_file, allowed_roots=roots)
+            raw_text = read_text_safe(target, str(config_file))
+            prov = _root_codex_provider(raw_text)
+            strip_root = prov in ("", "normahub")
+            cleaned = _strip_normahub_codex_toml(raw_text, strip_root_keys=strip_root).strip()
+            final_text = (cleaned + "\n") if cleaned else ""
+            if final_text != raw_text:
+                validate_toml(final_text)
+                write_with_backup(
+                    config_file,
+                    final_text,
+                    backup_dir,
+                    "config.toml",
+                    allowed_roots=roots,
+                    is_uninstall=True,
+                )
+                print(f"Removed NormaHub Codex configuration from {config_file}")
+        if os.path.lexists(catalog_file):
+            try:
+                catalog_file.unlink()
+            except OSError as exc:
+                raise ConfigError(f"Error: cannot remove {catalog_file}: {exc}") from exc
+            print(f"Removed {catalog_file}")
+        return True
+
+    catalog, valid_items = _collect_codex_models(items)
     if not catalog:
         raise ConfigError("Error: NormaHub catalog contains no valid Codex /v1/responses models.")
 
@@ -1313,20 +1810,25 @@ def configure_codex(
     else:
         default_model = pick_best_model(valid_items, ("gpt-",)) or available_ids[0]
 
-    codex_dir.mkdir(parents=True, exist_ok=True)
-    catalog_abs = resolve_target(catalog_file).resolve()
+    try:
+        codex_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ConfigError(f"Error: cannot create Codex directory {codex_dir}: {exc}") from exc
+    catalog_abs = resolve_target(catalog_file, allowed_roots=roots).resolve()
     write_atomic(
         catalog_file,
         json.dumps({"models": catalog}, ensure_ascii=False, indent=2) + "\n",
+        allowed_roots=roots,
     )
 
     existing_text = ""
-    if resolve_target(config_file).exists():
-        existing_text = resolve_target(config_file).read_text(encoding="utf-8")
+    cfg_target = resolve_target(config_file, allowed_roots=roots)
+    if os.path.lexists(cfg_target) and cfg_target.exists():
+        existing_text = read_text_safe(cfg_target, str(config_file))
         validate_toml(existing_text)
 
     preserved_bearer = _extract_existing_codex_bearer(existing_text)
-    stripped = _strip_normahub_codex_toml(existing_text).strip()
+    stripped = _strip_normahub_codex_toml(existing_text, strip_root_keys=True).strip()
 
     use_inline = inline_key or (action == "sync-models" and bool(preserved_bearer) and not api_key)
     auth_line = (
@@ -1358,11 +1860,12 @@ def configure_codex(
         result = f"{root_block}\n{provider_block}"
 
     validate_toml(result)
-    write_with_backup(config_file, result, backup_dir, "config.toml")
+    write_with_backup(config_file, result, backup_dir, "config.toml", allowed_roots=roots)
     print(f"Configured {len(catalog)} NormaHub Codex model(s) in {config_file}")
     print(f"Default model: {default_model}")
     if not use_inline:
-        print("Codex auth uses env var: export NORMAHUB_API_KEY=\"<your-key>\"")
+        print('Codex auth uses env var: export NORMAHUB_API_KEY="<your-key>"')
+    return True
 
 
 def _opencode_paths() -> tuple[Path, Path, Path]:
@@ -1371,7 +1874,7 @@ def _opencode_paths() -> tuple[Path, Path, Path]:
         oc_dir = Path(oc_env)
     else:
         xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
-        base = Path(xdg) if xdg else Path.home() / ".config"
+        base = Path(xdg) if xdg else _require_home("OpenCode", "OPENCODE_CONFIG_DIR / XDG_CONFIG_HOME") / ".config"
         oc_dir = base / "opencode"
 
     json_path = oc_dir / "opencode.json"
@@ -1381,59 +1884,25 @@ def _opencode_paths() -> tuple[Path, Path, Path]:
     return oc_dir, config_file, backup_dir
 
 
-def configure_opencode(
-    action: str,
-    api_key: str,
+def _collect_opencode_models(
     items: list[dict[str, Any]],
-    requested_model: str,
-    inline_key: bool,
-) -> None:
-    oc_dir, config_file, backup_dir = _opencode_paths()
-    backup_map = {config_file.name: config_file}
-
-    if action == "restore":
-        restored = restore_latest_backup(backup_dir, backup_map)
-        if not restored:
-            raise ConfigError(f"Error: no OpenCode backups found in {backup_dir}")
-        for entry in restored:
-            print(f"Restored OpenCode config: {entry}")
-        return
-
-    if action == "uninstall":
-        if resolve_target(config_file).exists():
-            config = load_json_object(config_file, allow_jsonc=True)
-            providers = config.get("provider")
-            if isinstance(providers, dict):
-                providers.pop("normahub", None)
-                providers.pop("normahub-anthropic", None)
-                if not providers:
-                    config.pop("provider", None)
-            model_val = config.get("model")
-            if isinstance(model_val, str) and (
-                model_val.startswith("normahub/") or model_val.startswith("normahub-anthropic/")
-            ):
-                config.pop("model", None)
-            write_with_backup(
-                config_file,
-                json.dumps(config, ensure_ascii=False, indent=2) + "\n",
-                backup_dir,
-                config_file.name,
-            )
-            print(f"Removed NormaHub OpenCode configuration from {config_file}")
-        return
-
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     openai_models: dict[str, dict[str, Any]] = {}
     anthropic_models: dict[str, dict[str, Any]] = {}
     openai_items: list[dict[str, Any]] = []
     anthropic_items: list[dict[str, Any]] = []
+    seen: set[str] = set()
 
     for item in items:
         model_id = item.get("id")
         if not isinstance(model_id, str) or not model_id.strip():
             continue
         model_id = model_id.strip()
-        if is_media_model(model_id, item):
+        if model_id in seen:
             continue
+        if is_media_model(model_id, item) or not model_supports_text_chat(item):
+            continue
+        seen.add(model_id)
 
         context = item.get("context_window")
         context = context if isinstance(context, int) and not isinstance(context, bool) and context > 0 else 128000
@@ -1459,29 +1928,96 @@ def configure_opencode(
             openai_models[model_id] = entry
             openai_items.append({"id": model_id, **item})
 
+    return openai_models, anthropic_models, openai_items, anthropic_items
+
+
+def configure_opencode(
+    action: str,
+    api_key: str,
+    items: list[dict[str, Any]],
+    requested_model: str,
+    inline_key: bool,
+    allow_missing_backup: bool = False,
+) -> bool:
+    oc_dir, config_file, backup_dir = _opencode_paths()
+    roots = _allowed_roots(oc_dir)
+    backup_map = {"opencode.json": oc_dir / "opencode.json", "opencode.jsonc": oc_dir / "opencode.jsonc"}
+
+    if action == "restore":
+        # Prefer the active filename, else fallback to whichever backup exists.
+        if _restore_candidates(backup_dir, config_file.name):
+            chosen_map = {config_file.name: config_file}
+        else:
+            chosen_map = {k: v for k, v in backup_map.items() if _restore_candidates(backup_dir, k)}
+        restored = restore_latest_backup(backup_dir, chosen_map, allowed_roots=roots) if chosen_map else []
+        if not restored:
+            if allow_missing_backup:
+                return False
+            raise ConfigError(f"Error: no OpenCode backups found in {backup_dir}")
+        for entry in restored:
+            print(f"Restored OpenCode config: {entry}")
+        return True
+
+    if action == "uninstall":
+        target = resolve_target(config_file, allowed_roots=roots)
+        if os.path.lexists(target) and target.exists():
+            config = load_json_object(config_file, allow_jsonc=True, allowed_roots=roots)
+            changed = False
+            providers = config.get("provider")
+            if isinstance(providers, dict):
+                if "normahub" in providers:
+                    providers.pop("normahub", None)
+                    changed = True
+                if "normahub-anthropic" in providers:
+                    providers.pop("normahub-anthropic", None)
+                    changed = True
+                if not providers and "provider" in config:
+                    config.pop("provider", None)
+                    changed = True
+            model_val = config.get("model")
+            if isinstance(model_val, str) and (
+                model_val.startswith("normahub/") or model_val.startswith("normahub-anthropic/")
+            ):
+                config.pop("model", None)
+                changed = True
+            if changed:
+                write_with_backup(
+                    config_file,
+                    json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+                    backup_dir,
+                    config_file.name,
+                    allowed_roots=roots,
+                    is_uninstall=True,
+                )
+                print(f"Removed NormaHub OpenCode configuration from {config_file}")
+        return True
+
+    openai_models, anthropic_models, openai_items, anthropic_items = _collect_opencode_models(items)
     if not openai_models and not anthropic_models:
         raise ConfigError("Error: NormaHub catalog contains no valid OpenCode models.")
 
-    config = load_json_object(config_file, allow_jsonc=True)
+    config = load_json_object(config_file, allow_jsonc=True, allowed_roots=roots)
     providers = config.get("provider")
     if not isinstance(providers, dict):
         providers = {}
         config["provider"] = providers
 
-    existing_openai_key = ""
-    if isinstance(providers.get("normahub"), dict):
-        opts = providers["normahub"].get("options")
-        if isinstance(opts, dict) and isinstance(opts.get("apiKey"), str):
-            existing_openai_key = opts["apiKey"]
+    existing_inline_key = ""
+    for pname in ("normahub", "normahub-anthropic"):
+        if isinstance(providers.get(pname), dict):
+            opts = providers[pname].get("options")
+            if isinstance(opts, dict) and isinstance(opts.get("apiKey"), str) and opts["apiKey"].strip():
+                existing_inline_key = opts["apiKey"].strip()
+                break
 
     env_placeholder = "{env:NORMAHUB_API_KEY}"
     use_inline = inline_key or (
         action == "sync-models"
-        and bool(existing_openai_key)
-        and existing_openai_key != env_placeholder
+        and bool(existing_inline_key)
+        and existing_inline_key != env_placeholder
         and not api_key
     )
-    key_value = (api_key or existing_openai_key) if use_inline else env_placeholder
+    key_value = (api_key or existing_inline_key) if use_inline else env_placeholder
 
     if openai_models:
         providers["normahub"] = {
@@ -1550,12 +2086,16 @@ def configure_opencode(
             else:
                 config["model"] = f"normahub-anthropic/{next(iter(anthropic_models))}"
 
-    oc_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        oc_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ConfigError(f"Error: cannot create OpenCode directory {oc_dir}: {exc}") from exc
     write_with_backup(
         config_file,
         json.dumps(config, ensure_ascii=False, indent=2) + "\n",
         backup_dir,
         config_file.name,
+        allowed_roots=roots,
     )
     print(
         f"Configured {len(openai_models) + len(anthropic_models)} NormaHub OpenCode model(s) "
@@ -1564,6 +2104,109 @@ def configure_opencode(
     print(f"Default model: {config['model']}")
     if not use_inline:
         print('OpenCode auth uses env var: export NORMAHUB_API_KEY="<your-key>"')
+    return True
+
+
+def _preflight_tools(
+    tools: list[str],
+    action: str,
+    api_key: str,
+    items: list[dict[str, Any]],
+    requested_model: str,
+) -> None:
+    """Validate all targeted tools/configs/catalog slices BEFORE writing any file."""
+    for tool in tools:
+        if tool == "claude":
+            c_dir, s_file, _, c_json, b_dir = _claude_paths()
+            roots = _allowed_roots(c_dir)
+            if b_dir.is_symlink():
+                raise ConfigError(f"Error: refusing symlink backup directory {b_dir}")
+            if action in ("install", "sync-models"):
+                models, _ = _collect_claude_models(items)
+                if not models:
+                    raise ConfigError(
+                        "Error: NormaHub catalog contains no valid Claude /v1/messages models."
+                    )
+                if requested_model and requested_model not in models:
+                    raise ConfigError(
+                        f"Error: requested Claude model '{requested_model}' is not available."
+                    )
+                settings = load_json_object(s_file, allowed_roots=roots)
+                load_json_object(c_json, allowed_roots=roots)
+                env = settings.get("env")
+                raw_auth = env.get("ANTHROPIC_AUTH_TOKEN") if isinstance(env, dict) else None
+                existing_auth = raw_auth.strip() if isinstance(raw_auth, str) else ""
+                if not (api_key or existing_auth):
+                    raise ConfigError(
+                        "Error: no existing Claude ANTHROPIC_AUTH_TOKEN found; run install with an API key."
+                    )
+            elif action == "uninstall":
+                if os.path.lexists(s_file) and s_file.exists():
+                    load_json_object(s_file, allowed_roots=roots)
+        elif tool == "codex":
+            x_dir, x_cfg, _, b_dir = _codex_paths()
+            roots = _allowed_roots(x_dir)
+            if b_dir.is_symlink():
+                raise ConfigError(f"Error: refusing symlink backup directory {b_dir}")
+            if action in ("install", "sync-models"):
+                catalog, _ = _collect_codex_models(items)
+                if not catalog:
+                    raise ConfigError(
+                        "Error: NormaHub catalog contains no valid Codex /v1/responses models."
+                    )
+                avail = [e["slug"] for e in catalog]
+                if requested_model and requested_model not in avail:
+                    raise ConfigError(
+                        f"Error: requested Codex model '{requested_model}' is not available."
+                    )
+            target = resolve_target(x_cfg, allowed_roots=roots)
+            if action != "restore" and os.path.lexists(target) and target.exists():
+                validate_toml(read_text_safe(target, str(x_cfg)))
+        elif tool == "opencode":
+            o_dir, o_cfg, b_dir = _opencode_paths()
+            roots = _allowed_roots(o_dir)
+            if b_dir.is_symlink():
+                raise ConfigError(f"Error: refusing symlink backup directory {b_dir}")
+            if action in ("install", "sync-models"):
+                oai, ant, _, _ = _collect_opencode_models(items)
+                if not oai and not ant:
+                    raise ConfigError("Error: NormaHub catalog contains no valid OpenCode models.")
+                if requested_model and (
+                    requested_model not in oai
+                    and requested_model not in ant
+                    and requested_model not in {f"normahub/{m}" for m in oai}
+                    and requested_model not in {f"normahub-anthropic/{m}" for m in ant}
+                ):
+                    raise ConfigError(
+                        f"Error: requested OpenCode model '{requested_model}' is not available."
+                    )
+            if action != "restore":
+                load_json_object(o_cfg, allow_jsonc=True, allowed_roots=roots)
+        else:
+            raise ConfigError(f"Error: unknown tool '{tool}'")
+
+    if action == "restore":
+        has_any = False
+        for tool in tools:
+            if tool == "claude":
+                c_dir, s_file, _, c_json, b_dir = _claude_paths()
+                roots = _allowed_roots(c_dir)
+                resolve_target(s_file, allowed_roots=roots)
+                resolve_target(c_json, allowed_roots=roots)
+                if _restore_candidates(b_dir, "settings.json") or _restore_candidates(b_dir, "claude.json"):
+                    has_any = True
+            elif tool == "codex":
+                x_dir, x_cfg, _, b_dir = _codex_paths()
+                resolve_target(x_cfg, allowed_roots=_allowed_roots(x_dir))
+                if _restore_candidates(b_dir, "config.toml"):
+                    has_any = True
+            elif tool == "opencode":
+                o_dir, o_cfg, b_dir = _opencode_paths()
+                resolve_target(o_cfg, allowed_roots=_allowed_roots(o_dir))
+                if _restore_candidates(b_dir, "opencode.json") or _restore_candidates(b_dir, "opencode.jsonc"):
+                    has_any = True
+        if len(tools) > 1 and not has_any:
+            raise ConfigError("Error: no pre-install backups found for Claude, Codex, or OpenCode.")
 
 
 def main() -> int:
@@ -1579,15 +2222,27 @@ def main() -> int:
         items = load_catalog_items(catalog_path)
 
     tools = ["claude", "codex", "opencode"] if tool_arg == "all" else [tool_arg]
+    multi = len(tools) > 1
+    _preflight_tools(tools, action, api_key, items, requested_model)
+    restored_any = False
     for tool in tools:
         if tool == "claude":
-            configure_claude(action, api_key, items, requested_model)
+            did = configure_claude(
+                action, api_key, items, requested_model, allow_missing_backup=multi
+            )
+            restored_any = restored_any or did
         elif tool == "codex":
-            configure_codex(action, api_key, items, requested_model, inline_key)
+            did = configure_codex(
+                action, api_key, items, requested_model, inline_key, allow_missing_backup=multi
+            )
+            restored_any = restored_any or did
         elif tool == "opencode":
-            configure_opencode(action, api_key, items, requested_model, inline_key)
-        else:
-            raise ConfigError(f"Error: unknown tool '{tool}'")
+            did = configure_opencode(
+                action, api_key, items, requested_model, inline_key, allow_missing_backup=multi
+            )
+            restored_any = restored_any or did
+    if action == "restore" and not restored_any:
+        raise ConfigError("Error: no backups found to restore.")
     return 0
 
 

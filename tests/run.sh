@@ -385,7 +385,9 @@ check "uninstall removes NormaHub provider from Codex config.toml" sh -c "! grep
 check "uninstall removes NormaHub ANTHROPIC_BASE_URL from Claude settings.json" sh -c "! grep -q 'api.normahub.cc' '$CASE_HOME/.claude/settings.json'"
 HOME=$CASE_HOME sh "$SCRIPTS_DIR/install.sh" --tool all --restore </dev/null >"$OUT" 2>"$ERR"
 check "restore brings back original customUserKey in Claude settings.json" grep -q 'customUserKey' "$CASE_HOME/.claude/settings.json"
+check "restore removes NormaHub gateway URL after install -> uninstall -> restore" sh -c "! grep -q 'api.normahub.cc' '$CASE_HOME/.claude/settings.json'"
 check "restore brings back original user_setting in Codex config.toml" grep -q 'user_setting' "$CASE_HOME/.codex/config.toml"
+check "restore does not re-install NormaHub Codex provider" sh -c "! grep -q 'model_providers.normahub' '$CASE_HOME/.codex/config.toml'"
 
 # --- Crash safety (disk full simulation) ------------------------------------
 
@@ -482,6 +484,136 @@ rc=0
 HOME=$CASE_HOME sh "$SCRIPTS_DIR/doctor.sh" --no-color </dev/null >"$OUT" 2>"$ERR" || rc=$?
 check "doctor.sh fails when local Claude settings.json mistakenly appends /v1" test "$rc" -ne 0
 check "doctor.sh reports /v1 misconfiguration clearly" grep -q 'must NOT include /v1' "$OUT"
+
+# --- Synthetic chaos scenarios ----------------------------------------------
+
+# 1. Stdin keys WITHOUT trailing newline across default stdin, --api-key-stdin, and doctor.sh
+case_home "no-nl-stdin"
+rc=0
+printf '%s' "$KEY" | HOME=$CASE_HOME CURL_LOG=$CURL_LOG \
+  sh "$SCRIPTS_DIR/install_claude.sh" >"$OUT" 2>"$ERR" || rc=$?
+check "install_claude.sh accepts piped stdin key without trailing newline" test "$rc" -eq 0
+
+rc=0
+printf '%s' "$KEY" | HOME=$CASE_HOME CURL_LOG=$CURL_LOG \
+  sh "$SCRIPTS_DIR/install_codex.sh" --api-key-stdin >"$OUT" 2>"$ERR" || rc=$?
+check "install_codex.sh --api-key-stdin accepts key without trailing newline" test "$rc" -eq 0
+
+rc=0
+printf '%s' "NO-NL-DOC-KEY" | HOME=$CASE_HOME CURL_LOG=$CURL_LOG \
+  sh "$SCRIPTS_DIR/doctor.sh" --api-key-stdin --json >"$OUT" 2>"$ERR" || rc=$?
+check "doctor.sh --api-key-stdin accepts key without trailing newline" python3 - "$OUT" "$rc" <<'PY'
+import json, sys
+assert int(sys.argv[2]) == 0
+d = json.loads(open(sys.argv[1]).read())
+assert d["auth_status"] == "valid"
+PY
+
+# 2. CLI traps: --model --dry-run, --uninstall --restore, unset HOME with CODEX_HOME, TMPDIR=/, leading - key
+case_home "cli-traps"
+rc=0
+HOME=$CASE_HOME sh "$SCRIPTS_DIR/install_claude.sh" --model --dry-run </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "rejects flag token '--dry-run' consumed as value for --model (exit 2)" test "$rc" -eq 2
+
+rc=0
+HOME=$CASE_HOME sh "$SCRIPTS_DIR/install_claude.sh" --uninstall --restore </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "rejects conflicting --uninstall --restore flags (exit 2)" test "$rc" -eq 2
+
+rc=0
+(unset HOME; CODEX_HOME="$CASE_HOME/.codex" sh "$SCRIPTS_DIR/install_codex.sh" --dry-run </dev/null >"$OUT" 2>"$ERR") || rc=$?
+check "install_codex.sh --dry-run succeeds cleanly when HOME is unset and CODEX_HOME is set" test "$rc" -eq 0
+
+rc=0
+HOME=$CASE_HOME CURL_LOG=$CURL_LOG TMPDIR="$WORK/tmp/" sh "$SCRIPTS_DIR/check_normahub.sh" -- -nr_hub_leading_dash </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "check_normahub.sh accepts '-- -key' and trailing-slash TMPDIR" test "$rc" -eq 0
+check "doctor.sh normalizes TMPDIR=/ without double slash" grep -Fq '_nh_tmp_prefix' "$SCRIPTS_DIR/doctor.sh"
+
+# 3. $HOME containing spaces & single quote, plus OpenCode JSONC headers-before-baseURL + doctor.sh error isolation
+case_home "space'quote home"
+mkdir -p "$CASE_HOME/.claude" "$CASE_HOME/.codex" "$CASE_HOME/.config/opencode"
+printf '{"env":{"ANTHROPIC_BASE_URL":"https://api.normahub.cc/v1"}}\n' >"$CASE_HOME/.claude/settings.json"
+chmod 600 "$CASE_HOME/.claude/settings.json"
+# Unreadable codex config.toml MUST NOT hide Claude /v1 FAIL or OpenCode /v1 FAIL in Step 5
+printf 'secret = "unreadable"\n' >"$CASE_HOME/.codex/config.toml"
+chmod 000 "$CASE_HOME/.codex/config.toml"
+cat <<'JSONC' >"$CASE_HOME/.config/opencode/opencode.jsonc"
+{
+  // OpenCode provider with headers BEFORE baseURL
+  "provider": {
+    "normahub-anthropic": {
+      "options": {
+        "headers": {"Authorization": "Bearer test"},
+        "baseURL": "https://api.normahub.cc/v1",
+      }
+    }
+  }
+}
+JSONC
+chmod 600 "$CASE_HOME/.config/opencode/opencode.jsonc"
+rc=0
+HOME=$CASE_HOME sh "$SCRIPTS_DIR/doctor.sh" --no-color </dev/null >"$OUT" 2>"$ERR" || rc=$?
+chmod 600 "$CASE_HOME/.codex/config.toml"
+if [ "$(id -u)" -ne 0 ]; then
+  check "doctor.sh exits non-zero even when codex config.toml is chmod 000" test "$rc" -ne 0
+  check "doctor.sh still detects Claude /v1 FAIL when codex config.toml is unreadable" grep -q 'settings.json: ANTHROPIC_BASE_URL must NOT include /v1' "$OUT"
+  check "doctor.sh catches normahub-anthropic /v1 even when headers precede baseURL in JSONC" grep -q 'opencode.jsonc: normahub-anthropic baseURL must NOT include /v1' "$OUT"
+fi
+
+# Test space'quote HOME with full install -> opencode.jsonc URLs inside strings
+rm -rf "$CASE_HOME/.claude" "$CASE_HOME/.codex" "$CASE_HOME/.config"
+mkdir -p "$CASE_HOME/.config/opencode"
+printf '{"theme":"tok//en","url":"https://example.com//v1",}\n' >"$CASE_HOME/.config/opencode/opencode.jsonc"
+rc=0
+HOME=$CASE_HOME NORMAHUB_API_KEY="$KEY" sh "$SCRIPTS_DIR/install.sh" --tool all </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "install.sh --tool all handles HOME with spaces & quote cleanly" test "$rc" -eq 0
+
+# 4. Data-key catalog, video-only catalog rejection, curl timeout, and doctor.sh --json WITHOUT python3
+case_home "minimal-host"
+rc=0
+CURL_MODE=data_key HOME=$CASE_HOME sh "$SCRIPTS_DIR/doctor.sh" --json </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "doctor.sh accepts {'data': [...]} catalog shape" python3 - "$OUT" "$rc" <<'PY'
+import json, sys
+assert int(sys.argv[2]) == 0
+d = json.loads(open(sys.argv[1]).read())
+assert d["catalog_http"] == 200
+assert d["errors"] == 0
+PY
+
+rc=0
+CURL_MODE=video_only run_install install_claude.sh --skip-verify || rc=$?
+check "install_claude.sh rejects video-only catalog cleanly" test "$rc" -ne 0
+
+rc=0
+CURL_MODE=timeout HOME=$CASE_HOME sh "$SCRIPTS_DIR/doctor.sh" --no-color </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "doctor.sh reports curl timeout cleanly (non-zero)" grep -qi 'timeout' "$OUT"
+
+MINBIN="$WORK/minbin"
+mkdir -p "$MINBIN"
+cp "$WORK/bin/curl" "$MINBIN/curl"
+cp "$WORK/bin/getent" "$MINBIN/getent"
+for cmd in sh rm mktemp tr wc grep cut sed awk chmod cat cp ls; do
+  sys_cmd=$(command -v "$cmd" 2>/dev/null || true)
+  if [ -z "$sys_cmd" ] || [ ! -x "$sys_cmd" ]; then
+    for dir in /usr/bin /bin /usr/local/bin; do
+      if [ -x "$dir/$cmd" ]; then
+        sys_cmd="$dir/$cmd"
+        break
+      fi
+    done
+  fi
+  if [ -n "$sys_cmd" ] && [ -x "$sys_cmd" ]; then
+    ln -sf "$sys_cmd" "$MINBIN/$cmd"
+  fi
+done
+rc=0
+PATH="$MINBIN" HOME="$CASE_HOME" sh "$SCRIPTS_DIR/doctor.sh" --json </dev/null >"$OUT" 2>"$ERR" || rc=$?
+check "doctor.sh --json works and emits valid JSON on minimal hosts without python3" python3 - "$OUT" "$rc" <<'PY'
+import json, sys
+assert int(sys.argv[2]) == 0
+d = json.loads(open(sys.argv[1]).read())
+assert d["errors"] == 0
+assert d["catalog_http"] == 200
+PY
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 if [ "$FAIL" -ne 0 ]; then

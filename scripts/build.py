@@ -94,9 +94,9 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    common_sh = (SRC_UNIX / "common.sh").read_text(encoding="utf-8")
-    configure_py = (SRC_UNIX / "configure.py").read_text(encoding="utf-8")
-    doctor_sh = (SRC_UNIX / "doctor.sh").read_text(encoding="utf-8")
+    common_sh = (SRC_UNIX / "common.sh").read_bytes().decode("utf-8")
+    configure_py = (SRC_UNIX / "configure.py").read_bytes().decode("utf-8")
+    doctor_sh = (SRC_UNIX / "doctor.sh").read_bytes().decode("utf-8")
 
     expected: dict[Path, tuple[str, int]] = {}
     for filename, tool, desc in INSTALL_TARGETS:
@@ -110,24 +110,31 @@ def main() -> int:
     drifted: list[str] = []
     if not args.check:
         for path, (content, mode) in expected.items():
-            path.write_text(content, encoding="utf-8")
-            os.chmod(path, mode)
+            path.write_bytes(content.encode("utf-8"))
+            if os.name != "nt":
+                os.chmod(path, mode)
+        for bat_name in CHECKSUM_FILES:
+            if bat_name.endswith(".bat"):
+                bat_path = ROOT / bat_name
+                raw_bat = bat_path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+                bat_path.write_bytes(raw_bat)
         sums = compute_sha256sums()
         sums_path = ROOT / "SHA256SUMS"
-        sums_path.write_text(sums, encoding="utf-8")
-        os.chmod(sums_path, 0o644)
+        sums_path.write_bytes(sums.encode("utf-8"))
+        if os.name != "nt":
+            os.chmod(sums_path, 0o644)
         print(f"Generated {len(expected)} standalone shell script(s) and SHA256SUMS.")
         return 0
 
     for path, (content, mode) in expected.items():
-        if not path.exists() or path.read_text(encoding="utf-8") != content:
+        if not path.exists() or path.read_bytes().decode("utf-8") != content:
             drifted.append(path.name)
-        elif (path.stat().st_mode & 0o777) != mode:
+        elif os.name != "nt" and (path.stat().st_mode & 0o777) != mode:
             drifted.append(f"{path.name} (mode)")
 
     sums = compute_sha256sums()
     sums_path = ROOT / "SHA256SUMS"
-    if not sums_path.exists() or sums_path.read_text(encoding="utf-8") != sums:
+    if not sums_path.exists() or sums_path.read_bytes().decode("utf-8") != sums:
         drifted.append("SHA256SUMS")
 
     if drifted:

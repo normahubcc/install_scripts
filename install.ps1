@@ -64,12 +64,17 @@ if ($Help) {
     exit 0
 }
 
+$actionFlags = @($Uninstall.IsPresent, $Restore.IsPresent, $SyncModels.IsPresent) | Where-Object { $_ }
+if ($actionFlags.Count -gt 1) {
+    throw "Conflicting action flags (-Uninstall, -Restore, -SyncModels) cannot be combined."
+}
+
 $Action = "install"
 if ($Uninstall) { $Action = "uninstall" }
 elseif ($Restore) { $Action = "restore" }
 elseif ($SyncModels) { $Action = "sync-models" }
 
-if ($Model -and ($Tool -eq "all" -or $Tool -eq "auto") -and -not $DryRun -and ($Action -eq "install" -or $Action -eq "sync-models")) {
+if ($Model -and ($Tool -eq "all" -or $Tool -eq "auto") -and ($Action -eq "install" -or $Action -eq "sync-models")) {
     throw "-Model requires a specific -Tool (claude, codex, or opencode)."
 }
 
@@ -120,16 +125,19 @@ $OpenCodePaths = Get-OpenCodePaths
 
 if ($DryRun) {
     $dryTool = if ($Tool -eq "auto") { "all" } else { $Tool }
+    $verb = if ($Action -eq "uninstall") { "remove NormaHub configuration from" } elseif ($Action -eq "restore") { "restore latest backup for" } else { "update" }
     Write-Host "dry-run: action=$Action tool=$dryTool inline_key=$([bool]$InlineKey)"
     if ($dryTool -eq "claude" -or $dryTool -eq "all") {
-        Write-Host "dry-run: would update Claude Code settings in $($ClaudePaths.Settings) and $($ClaudePaths.ClaudeJson)"
-        Write-Host "dry-run: Claude catalog: $($ClaudePaths.Catalog)"
+        Write-Host "dry-run: would $verb Claude Code settings in $($ClaudePaths.Settings) and $($ClaudePaths.ClaudeJson)"
+        if ($Action -eq "install" -or $Action -eq "sync-models") {
+            Write-Host "dry-run: Claude catalog: $($ClaudePaths.Catalog)"
+        }
     }
     if ($dryTool -eq "codex" -or $dryTool -eq "all") {
-        Write-Host "dry-run: would update Codex config in $($CodexPaths.Config) and $($CodexPaths.Catalog)"
+        Write-Host "dry-run: would $verb Codex config in $($CodexPaths.Config) and $($CodexPaths.Catalog)"
     }
     if ($dryTool -eq "opencode" -or $dryTool -eq "all") {
-        Write-Host "dry-run: would update OpenCode config in $($OpenCodePaths.Config)"
+        Write-Host "dry-run: would $verb OpenCode config in $($OpenCodePaths.Config)"
     }
     Write-Host "dry-run: no network request made, no file written"
     exit 0
@@ -137,7 +145,7 @@ if ($DryRun) {
 
 function Read-NormaHubApiKey {
     if ($ApiKeyFile) {
-        if (-not (Test-Path -LiteralPath $ApiKeyFile)) {
+        if (-not (Test-Path -LiteralPath $ApiKeyFile -PathType Leaf)) {
             throw "Cannot read API key file: $ApiKeyFile"
         }
         $line = (Get-Content -LiteralPath $ApiKeyFile -TotalCount 1 -Encoding UTF8)
@@ -145,7 +153,7 @@ function Read-NormaHubApiKey {
         return ([string]$line).TrimEnd("`r", "`n")
     }
     if ($env:NORMAHUB_API_KEY) {
-        return ([string]$env:NORMAHUB_API_KEY).TrimEnd("`r", "`n")
+        return ([string]$env:NORMAHUB_API_KEY)
     }
     $secureKey = Read-Host "NormaHub API key" -AsSecureString
     $keyPtr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
@@ -172,12 +180,13 @@ function Set-UserOnlyAcl([string]$Path) {
         foreach ($rule in @($acl.Access)) {
             $acl.RemoveAccessRule($rule) | Out-Null
         }
-        $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $userSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        $sysSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
         $userRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-            $user, "FullControl", "Allow"
+            $userSid, "FullControl", "Allow"
         )
         $sysRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-            "NT AUTHORITY\SYSTEM", "FullControl", "Allow"
+            $sysSid, "FullControl", "Allow"
         )
         $acl.AddAccessRule($userRule)
         $acl.AddAccessRule($sysRule)
@@ -187,8 +196,22 @@ function Set-UserOnlyAcl([string]$Path) {
     }
 }
 
+function Resolve-SafePath([string]$Path) {
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
+
+function Assert-NotReparsePoint([string]$Path) {
+    if (Test-Path -LiteralPath $Path) {
+        $item = Get-Item -LiteralPath $Path -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing to follow symlink/reparse point at $Path"
+        }
+    }
+}
+
 function Write-AtomicText([string]$Path, [string]$Text, [switch]$ProtectAcl) {
-    $parent = Split-Path -Parent $Path
+    $resolvedPath = Resolve-SafePath $Path
+    $parent = Split-Path -Parent $resolvedPath
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
     }
@@ -199,13 +222,17 @@ function Write-AtomicText([string]$Path, [string]$Text, [switch]$ProtectAcl) {
         if ($ProtectAcl) {
             Set-UserOnlyAcl $tmp
         }
-        if (Test-Path -LiteralPath $Path) {
-            [IO.File]::Replace($tmp, $Path, $null)
+        if (Test-Path -LiteralPath $resolvedPath) {
+            $existingItem = Get-Item -LiteralPath $resolvedPath -Force
+            if ($existingItem.IsReadOnly) {
+                $existingItem.IsReadOnly = $false
+            }
+            [IO.File]::Replace($tmp, $resolvedPath, $null)
         } else {
-            [IO.File]::Move($tmp, $Path)
+            [IO.File]::Move($tmp, $resolvedPath)
         }
         if ($ProtectAcl) {
-            Set-UserOnlyAcl $Path
+            Set-UserOnlyAcl $resolvedPath
         }
     } finally {
         if (Test-Path -LiteralPath $tmp) {
@@ -214,22 +241,38 @@ function Write-AtomicText([string]$Path, [string]$Text, [switch]$ProtectAcl) {
     }
 }
 
-function Write-WithBackup([string]$Path, [string]$Text, [string]$BackupDir, [string]$BackupTag) {
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    if (Test-Path -LiteralPath $Path) {
-        $existing = [IO.File]::ReadAllText($Path, $utf8NoBom)
+function Write-WithBackup([string]$Path, [string]$Text, [string]$BackupDir, [string]$BackupTag, [switch]$IsUninstall) {
+    $resolvedPath = Resolve-SafePath $Path
+    $resolvedBackupDir = Resolve-SafePath $BackupDir
+    if (Test-Path -LiteralPath $resolvedPath) {
+        $existing = [IO.File]::ReadAllText($resolvedPath, [System.Text.Encoding]::UTF8)
         if ($existing -eq $Text) {
+            Set-UserOnlyAcl $resolvedPath
             return $false
         }
-        if (-not (Test-Path -LiteralPath $BackupDir)) {
-            New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
+        Assert-NotReparsePoint $resolvedBackupDir
+        if (-not (Test-Path -LiteralPath $resolvedBackupDir)) {
+            New-Item -ItemType Directory -Force -Path $resolvedBackupDir | Out-Null
         }
-        $ts = [DateTime]::UtcNow.ToString("yyyyMMddTHHmmssZ")
-        $bak = Join-Path $BackupDir "$BackupTag.$ts.bak"
+        Set-UserOnlyAcl $resolvedBackupDir
+        $ts = [DateTime]::UtcNow.ToString("yyyyMMddTHHmmss_fffffffZ")
+        $suffix = if ($IsUninstall) { ".pre-uninstall.bak" } else { ".bak" }
+        $bak = Join-Path $resolvedBackupDir "$BackupTag.$ts$suffix"
+        $idx = 1
+        while (Test-Path -LiteralPath $bak) {
+            $bak = Join-Path $resolvedBackupDir "$BackupTag.$ts.$idx$suffix"
+            $idx++
+        }
         Write-AtomicText -Path $bak -Text $existing -ProtectAcl
     }
-    Write-AtomicText -Path $Path -Text $Text -ProtectAcl
+    Write-AtomicText -Path $resolvedPath -Text $Text -ProtectAcl
     return $true
+}
+
+function Get-RestoreCandidates([string]$BackupDir, [string]$Tag) {
+    if (-not (Test-Path -LiteralPath $BackupDir)) { return @() }
+    Assert-NotReparsePoint $BackupDir
+    return @(Get-ChildItem -LiteralPath $BackupDir -Filter "$Tag.*.bak" | Where-Object { -not $_.Name.EndsWith(".pre-uninstall.bak") } | Sort-Object Name)
 }
 
 function Restore-LatestBackup([string]$BackupDir, [hashtable]$Mapping) {
@@ -237,15 +280,20 @@ function Restore-LatestBackup([string]$BackupDir, [hashtable]$Mapping) {
     if (-not (Test-Path -LiteralPath $BackupDir)) {
         return ,$restored.ToArray()
     }
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    Assert-NotReparsePoint $BackupDir
     foreach ($tag in $Mapping.Keys) {
         $dest = $Mapping[$tag]
-        $candidates = @(Get-ChildItem -LiteralPath $BackupDir -Filter "$tag.*.bak" | Sort-Object Name)
+        $candidates = @(Get-RestoreCandidates $BackupDir $tag)
         if ($candidates.Count -eq 0) { continue }
         $latest = $candidates[-1]
-        $content = [IO.File]::ReadAllText($latest.FullName, $utf8NoBom)
+        Assert-NotReparsePoint $latest.FullName
+        $content = [IO.File]::ReadAllText($latest.FullName, [System.Text.Encoding]::UTF8)
         Write-AtomicText -Path $dest -Text $content -ProtectAcl
-        $restored.Add("$dest <- $($latest.Name)") | Out-Null
+        $appliedName = $latest.Name
+        try {
+            Rename-Item -LiteralPath $latest.FullName -NewName ($latest.Name + ".restored") -Force -ErrorAction SilentlyContinue
+        } catch {}
+        $restored.Add("$dest <- $appliedName") | Out-Null
     }
     return ,$restored.ToArray()
 }
@@ -352,12 +400,15 @@ function Remove-JsoncComments([string]$Raw) {
 }
 
 function Load-JsonObject([string]$Path, [switch]$AllowJsonc) {
-    if (-not (Test-Path -LiteralPath $Path)) { return @{} }
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $raw = [IO.File]::ReadAllText($Path, $utf8NoBom)
+    $resolvedPath = Resolve-SafePath $Path
+    if (-not (Test-Path -LiteralPath $resolvedPath)) { return @{} }
+    $raw = [IO.File]::ReadAllText($resolvedPath, [System.Text.Encoding]::UTF8)
     if ([string]::IsNullOrWhiteSpace($raw)) { return @{} }
     try {
         $text = if ($AllowJsonc) { Remove-JsoncComments $raw } else { $raw }
+        if ($text.TrimStart().StartsWith("[")) {
+            throw "JSON root must be an object, not an array."
+        }
         $parsed = $text | ConvertFrom-Json
         $obj = ConvertTo-HashtableSafe $parsed
     } catch {
@@ -369,16 +420,24 @@ function Load-JsonObject([string]$Path, [switch]$AllowJsonc) {
     return $obj
 }
 
+function Get-HttpStatusCodeFromException($Err) {
+    $ex = $Err.Exception
+    if ($null -eq $ex) { return 0 }
+    if ($ex.PSObject.Properties["Response"] -and $null -ne $ex.Response) {
+        try { return [int]$ex.Response.StatusCode } catch {}
+    }
+    return 0
+}
+
 function Invoke-ApiKeyVerification([string]$Key) {
     try {
-        $resp = Invoke-WebRequest -Uri $VerifyUrl -Method Get -Headers @{ "Authorization" = "Bearer $Key" } -TimeoutSec 15 -UseBasicParsing
+        $resp = Invoke-WebRequest -Uri $VerifyUrl -Method Get -Headers @{ "Authorization" = "Bearer $Key" } -TimeoutSec 15 -UseBasicParsing -ErrorAction Stop
         if ([int]$resp.StatusCode -ne 200) {
             throw "Unexpected HTTP $($resp.StatusCode) while verifying key at $VerifyUrl"
         }
-    } catch [System.Net.WebException] {
-        $httpResp = $_.Exception.Response
-        if ($httpResp) {
-            $code = [int]$httpResp.StatusCode
+    } catch {
+        $code = Get-HttpStatusCodeFromException $_
+        if ($code -gt 0) {
             if ($code -eq 401) { throw "API key rejected by NormaHub (HTTP 401 Unauthorized). Check $DashboardUrl" }
             if ($code -eq 402) { throw "NormaHub account balance or key limit depleted (HTTP 402). Top up at $DashboardUrl" }
             if ($code -eq 403) { throw "Access forbidden for this API key (HTTP 403). Check $DashboardUrl" }
@@ -449,29 +508,65 @@ function Test-SupportsEndpoint($Item, [string]$TargetEndpoint) {
     return ($eps -contains $TargetEndpoint)
 }
 
+function Test-TextChatModel($Item) {
+    $eps = @($Item.endpoints | Where-Object { $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() })
+    if ($eps.Count -eq 0) { return $true }
+    foreach ($allowed in @("/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/completions")) {
+        if ($eps -contains $allowed) { return $true }
+    }
+    return $false
+}
+
 function Get-BestModel($Items, [string[]]$Prefixes) {
     $bestItem = $null
-    $bestScore = ""
+    $bestTuple = $null
     foreach ($it in $Items) {
         $id = ([string]$it.id).Trim()
         $slug = $id.ToLowerInvariant()
-        $famScore = 0
+        $famScore = [long]0
         for ($i = 0; $i -lt $Prefixes.Length; $i++) {
             if ($slug.StartsWith($Prefixes[$i])) {
-                $famScore = $Prefixes.Length - $i
+                $famScore = [long]($Prefixes.Length - $i)
                 break
             }
         }
         if ($famScore -eq 0) { continue }
-        $nums = @([regex]::Matches($slug, '\d+') | ForEach-Object { [int]$_.Value })
-        $v0 = if ($nums.Count -gt 0) { $nums[0] } else { 0 }
-        $v1 = if ($nums.Count -gt 1) { $nums[1] } else { 0 }
-        $v2 = if ($nums.Count -gt 2) { $nums[2] } else { 0 }
-        $v3 = if ($nums.Count -gt 3) { $nums[3] } else { 0 }
-        $feat = if ($it.pricing -and $it.pricing.is_featured -eq $true) { 1 } else { 0 }
-        $score = "{0:D2}.{1:D5}.{2:D5}.{3:D5}.{4:D5}.{5}.{6}" -f $famScore, $v0, $v1, $v2, $v3, $feat, $slug
-        if ([string]::CompareOrdinal($score, $bestScore) -gt 0) {
-            $bestScore = $score
+        $dateScore = [long]0
+        $cleaned = $slug
+        $dm = [regex]::Match($slug, '-(?:19|20)\d{6}(?=-|$)')
+        if ($dm.Success) {
+            [void][long]::TryParse($dm.Value.Substring(1), [ref]$dateScore)
+            $cleaned = $slug.Substring(0, $dm.Index) + $slug.Substring($dm.Index + $dm.Length)
+        }
+        $nums = New-Object System.Collections.Generic.List[long]
+        foreach ($m in [regex]::Matches($cleaned, '\d+')) {
+            $parsedNum = [long]0
+            if ([long]::TryParse($m.Value, [ref]$parsedNum)) {
+                $nums.Add($parsedNum) | Out-Null
+            } else {
+                $nums.Add([long]::MaxValue) | Out-Null
+            }
+        }
+        $v0 = if ($nums.Count -gt 0) { $nums[0] } else { [long]0 }
+        $v1 = if ($nums.Count -gt 1) { $nums[1] } else { [long]0 }
+        $v2 = if ($nums.Count -gt 2) { $nums[2] } else { [long]0 }
+        $v3 = if ($nums.Count -gt 3) { $nums[3] } else { [long]0 }
+        $feat = if ($it.pricing -and $it.pricing.is_featured -eq $true) { [long]1 } else { [long]0 }
+        $cur = @($famScore, $v0, $v1, $v2, $v3, $dateScore, $feat, $slug)
+        $isBetter = $false
+        if ($null -eq $bestTuple) {
+            $isBetter = $true
+        } else {
+            for ($k = 0; $k -lt 7; $k++) {
+                if ($cur[$k] -gt $bestTuple[$k]) { $isBetter = $true; break }
+                if ($cur[$k] -lt $bestTuple[$k]) { break }
+            }
+            if (-not $isBetter -and ($cur[0] -eq $bestTuple[0]) -and ($cur[1] -eq $bestTuple[1]) -and ($cur[2] -eq $bestTuple[2]) -and ($cur[3] -eq $bestTuple[3]) -and ($cur[4] -eq $bestTuple[4]) -and ($cur[5] -eq $bestTuple[5]) -and ($cur[6] -eq $bestTuple[6])) {
+                if ([string]::CompareOrdinal($cur[7], $bestTuple[7]) -gt 0) { $isBetter = $true }
+            }
+        }
+        if ($isBetter) {
+            $bestTuple = $cur
             $bestItem = $id
         }
     }
@@ -504,84 +599,260 @@ function ConvertTo-TomlString([string]$Value) {
     return $sb.ToString()
 }
 
-function Remove-NormaHubCodexToml([string]$Text) {
+function Strip-TomlCommentPs([string]$Line, [ref]$ActiveDelim) {
+    $i = 0
+    $n = $Line.Length
+    $inQ = $null
+    $d = $ActiveDelim.Value
+    while ($i -lt $n) {
+        if ($null -ne $d) {
+            if (($i + 3) -le $n -and $Line.Substring($i, 3) -eq $d) {
+                $d = $null
+                $i += 3
+                continue
+            }
+            if ($d -eq '"""' -and $Line[$i] -eq '\') {
+                $i += 2
+                continue
+            }
+            $i++
+            continue
+        }
+        $ch = $Line[$i]
+        if ($null -ne $inQ) {
+            if ($ch -eq '\' -and $inQ -eq '"') { $i += 2; continue }
+            if ($ch -eq $inQ) { $inQ = $null }
+            $i++
+            continue
+        }
+        if ($ch -eq '#') {
+            $ActiveDelim.Value = $null
+            return $Line.Substring(0, $i)
+        }
+        if (($i + 3) -le $n) {
+            $tri = $Line.Substring($i, 3)
+            if ($tri -eq '"""' -or $tri -eq "'''") {
+                $d = $tri
+                $i += 3
+                continue
+            }
+        }
+        if ($ch -eq '"' -or $ch -eq "'") { $inQ = [string]$ch }
+        $i++
+    }
+    $ActiveDelim.Value = $d
+    return $Line
+}
+
+function Parse-TomlHeaderPs([string]$Trimmed) {
+    if (-not ($Trimmed.StartsWith("[") -and $Trimmed.EndsWith("]"))) { return $null }
+    $isArr = $Trimmed.StartsWith("[[") -and $Trimmed.EndsWith("]]")
+    $inner = if ($isArr) { $Trimmed.Substring(2, $Trimmed.Length - 4) } else { $Trimmed.Substring(1, $Trimmed.Length - 2) }
+    $parts = @($inner -split '\.' | ForEach-Object { $_.Trim().Trim('"', "'") } | Where-Object { $_ })
+    if ($parts.Count -eq 0) { return $null }
+    return ($parts -join ".")
+}
+
+function Unescape-TomlBasicPs([string]$Raw) {
+    $sb = New-Object System.Text.StringBuilder
+    $i = 0
+    $n = $Raw.Length
+    while ($i -lt $n) {
+        $ch = $Raw[$i]
+        if ($ch -eq '\' -and ($i + 1) -lt $n) {
+            $nxt = $Raw[$i + 1]
+            switch ($nxt) {
+                'b' { [void]$sb.Append("`b"); $i += 2; continue }
+                't' { [void]$sb.Append("`t"); $i += 2; continue }
+                'n' { [void]$sb.Append("`n"); $i += 2; continue }
+                'f' { [void]$sb.Append("`f"); $i += 2; continue }
+                'r' { [void]$sb.Append("`r"); $i += 2; continue }
+                '"' { [void]$sb.Append('"'); $i += 2; continue }
+                '\' { [void]$sb.Append('\'); $i += 2; continue }
+                'u' {
+                    if (($i + 6) -le $n) {
+                        [void]$sb.Append([char][Convert]::ToInt32($Raw.Substring($i + 2, 4), 16))
+                        $i += 6
+                        continue
+                    }
+                }
+            }
+        }
+        [void]$sb.Append($ch)
+        $i++
+    }
+    return $sb.ToString()
+}
+
+function Get-CodexNormaHubBearer([string]$Text) {
+    $lines = $Text -split "\r?\n"
+    $activeDelim = $null
+    $inNh = $false
+    foreach ($line in $lines) {
+        $wasMulti = ($null -ne $activeDelim)
+        $dRef = [ref]$activeDelim
+        $noC = (Strip-TomlCommentPs $line $dRef).Trim()
+        if ($wasMulti -or -not $noC) { continue }
+        $hdr = Parse-TomlHeaderPs $noC
+        if ($null -ne $hdr) {
+            $inNh = ($hdr -eq "model_providers.normahub")
+            continue
+        }
+        if ($inNh) {
+            if ($noC -match '^experimental_bearer_token\s*=\s*"([^"\\]*(?:\\.[^"\\]*)*)"') {
+                return (Unescape-TomlBasicPs $matches[1])
+            }
+            if ($noC -match "^experimental_bearer_token\s*=\s*'([^']*)'") {
+                return $matches[1]
+            }
+        }
+    }
+    return ""
+}
+
+function Get-CodexRootProvider([string]$Text) {
+    $lines = $Text -split "\r?\n"
+    $activeDelim = $null
+    foreach ($line in $lines) {
+        $wasMulti = ($null -ne $activeDelim)
+        $dRef = [ref]$activeDelim
+        $noC = (Strip-TomlCommentPs $line $dRef).Trim()
+        if ($wasMulti -or -not $noC) { continue }
+        if ($null -ne (Parse-TomlHeaderPs $noC)) { break }
+        if ($noC -match '^model_provider\s*=\s*"([^"]*)"') { return $matches[1].Trim() }
+        if ($noC -match "^model_provider\s*=\s*'([^']*)'") { return $matches[1].Trim() }
+    }
+    return ""
+}
+
+function Remove-NormaHubCodexToml([string]$Text, [bool]$StripRootKeys = $true) {
     $lines = $Text -split "\r?\n"
     $kept = New-Object System.Collections.Generic.List[string]
     $inMarker = $null
     $skipTable = $false
     $seenTable = $false
+    $currentTable = ""
     $inMultiline = $null
+    $bracketDepth = 0
+    $skipBraces = 0
 
     foreach ($line in $lines) {
         $trim = $line.Trim()
         if ($null -ne $inMultiline) {
-            if (-not ($inMarker -or $skipTable)) { $kept.Add($line) | Out-Null }
-            if ($line.Contains($inMultiline)) { $inMultiline = $null }
+            if (-not ($inMarker -or $skipTable -or $skipBraces -gt 0)) { $kept.Add($line) | Out-Null }
+            $dRef = [ref]$inMultiline
+            [void](Strip-TomlCommentPs $line $dRef)
+            continue
+        }
+        if ($skipBraces -gt 0) {
+            $skipBraces += ([regex]::Matches($line, '\{').Count - [regex]::Matches($line, '\}').Count)
+            if ($skipBraces -lt 0) { $skipBraces = 0 }
             continue
         }
         if ($null -ne $inMarker) {
-            if ($trim -eq $inMarker) { $inMarker = $null }
-            continue
+            if ($trim -eq $inMarker) { $inMarker = $null; continue }
+            $dTmp = $null
+            $noCTmp = (Strip-TomlCommentPs $line ([ref]$dTmp)).Trim()
+            if ($null -ne (Parse-TomlHeaderPs $noCTmp)) {
+                $inMarker = $null
+            } else {
+                $inMultiline = $dTmp
+                continue
+            }
         }
         if ($trim -eq "# BEGIN NORMAHUB CODEX ROOT") { $inMarker = "# END NORMAHUB CODEX ROOT"; continue }
         if ($trim -eq "# BEGIN NORMAHUB CODEX PROVIDER") { $inMarker = "# END NORMAHUB CODEX PROVIDER"; continue }
 
-        $noComment = ($line -replace '#.*$', '').Trim()
-        if ($noComment -match '^\[([^\]]+)\]$') {
-            $seenTable = $true
-            $tableName = ($matches[1] -replace '[\s"'''']', '').Trim('[', ']')
-            if ($tableName -eq "model_providers.normahub" -or $tableName.StartsWith("model_providers.normahub.")) {
-                $skipTable = $true
+        $nextMulti = $null
+        $noComment = (Strip-TomlCommentPs $line ([ref]$nextMulti)).Trim()
+        if ($bracketDepth -eq 0) {
+            $tableName = Parse-TomlHeaderPs $noComment
+            if ($null -ne $tableName) {
+                $seenTable = $true
+                $currentTable = $tableName
+                if ($tableName -eq "model_providers.normahub" -or $tableName.StartsWith("model_providers.normahub.")) {
+                    $skipTable = $true
+                    continue
+                }
+                $skipTable = $false
+                $kept.Add($line) | Out-Null
                 continue
             }
-            $skipTable = $false
-            $kept.Add($line) | Out-Null
+        }
+        if ($skipTable) {
+            $inMultiline = $nextMulti
             continue
         }
-        if ($skipTable) { continue }
-        if (-not $seenTable -and $noComment -match '^\s*(model|model_provider|model_catalog_json)\s*=') {
-            continue
+        if ($bracketDepth -eq 0 -and $noComment -match '^([^=]+)=(.*)$') {
+            $normKey = (($matches[1] -split '\.' | ForEach-Object { $_.Trim().Trim('"', "'") }) -join ".")
+            $isNhDotted = ($normKey -eq "model_providers.normahub" -or $normKey.StartsWith("model_providers.normahub.") -or ($currentTable -eq "model_providers" -and ($normKey -eq "normahub" -or $normKey.StartsWith("normahub."))))
+            if ($isNhDotted) {
+                $valPart = $matches[2]
+                $skipBraces = [Math]::Max(0, [regex]::Matches($valPart, '\{').Count - [regex]::Matches($valPart, '\}').Count)
+                $inMultiline = $nextMulti
+                continue
+            }
+            if ($StripRootKeys -and -not $seenTable -and ($normKey -eq "model" -or $normKey -eq "model_provider" -or $normKey -eq "model_catalog_json")) {
+                $inMultiline = $nextMulti
+                continue
+            }
         }
         $kept.Add($line) | Out-Null
-        if ($line -match '"""' -and -not ($line -match '""".*"""')) { $inMultiline = '"""' }
-        elseif ($line -match "'''" -and -not ($line -match "'''.*'''")) { $inMultiline = "'''" }
+        $inMultiline = $nextMulti
+        if ($null -eq $inMultiline) {
+            $bracketDepth = [Math]::Max(0, $bracketDepth + ([regex]::Matches($noComment, '\[').Count - [regex]::Matches($noComment, '\]').Count))
+        }
     }
     return ($kept -join "`r`n")
 }
 
-function Invoke-ConfigureClaude([string]$ActionName, [string]$Key, $Items, [string]$RequestedModel) {
+function Invoke-ConfigureClaude([string]$ActionName, [string]$Key, $Items, [string]$RequestedModel, [bool]$AllowMissingBackup = $false) {
     $paths = $ClaudePaths
     if ($ActionName -eq "restore") {
         $restored = Restore-LatestBackup $paths.BackupDir @{ "settings.json" = $paths.Settings; "claude.json" = $paths.ClaudeJson }
-        if ($restored.Count -eq 0) { throw "No Claude backups found in $($paths.BackupDir)" }
+        if ($restored.Count -eq 0) {
+            if ($AllowMissingBackup) { return $false }
+            throw "No Claude backups found in $($paths.BackupDir)"
+        }
         foreach ($r in $restored) { Write-Host "Restored Claude config: $r" }
-        return
+        return $true
     }
     if ($ActionName -eq "uninstall") {
         if (Test-Path -LiteralPath $paths.Settings) {
             $cfg = Load-JsonObject $paths.Settings
+            $changed = $false
+            $isNormaHubClaude = $false
             if ($cfg.ContainsKey("env") -and $cfg.env -is [hashtable]) {
-                foreach ($k in @("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "CLAUDE_CODE_DISABLE_1M_CONTEXT", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL")) {
-                    $cfg.env.Remove($k)
+                $baseVal = [string]$cfg.env["ANTHROPIC_BASE_URL"]
+                $tokVal = [string]$cfg.env["ANTHROPIC_AUTH_TOKEN"]
+                $isNormaHubClaude = ($baseVal.ToLowerInvariant().Contains("normahub") -or $tokVal.StartsWith("nr_hub_"))
+                if ($isNormaHubClaude) {
+                    foreach ($k in @("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "CLAUDE_CODE_DISABLE_1M_CONTEXT", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL")) {
+                        if ($cfg.env.ContainsKey($k)) { $cfg.env.Remove($k); $changed = $true }
+                    }
+                    if ($cfg.env.Count -eq 0) { $cfg.Remove("env"); $changed = $true }
                 }
-                if ($cfg.env.Count -eq 0) { $cfg.Remove("env") }
             }
-            if ($cfg.ContainsKey("model") -and ([string]$cfg.model).StartsWith("claude-")) { $cfg.Remove("model") }
-            Write-WithBackup $paths.Settings (($cfg | ConvertTo-Json -Depth 20) + "`n") $paths.BackupDir "settings.json" | Out-Null
-            Write-Host "Removed NormaHub Claude configuration from $($paths.Settings)"
+            if ($isNormaHubClaude -and $cfg.ContainsKey("model") -and ([string]$cfg.model).StartsWith("claude-")) { $cfg.Remove("model"); $changed = $true }
+            if ($changed) {
+                Write-WithBackup $paths.Settings (($cfg | ConvertTo-Json -Depth 20) + "`n") $paths.BackupDir "settings.json" -IsUninstall | Out-Null
+                Write-Host "Removed NormaHub Claude configuration from $($paths.Settings)"
+            }
         }
         if (Test-Path -LiteralPath $paths.Catalog) {
             Remove-Item -LiteralPath $paths.Catalog -Force
             Write-Host "Removed $($paths.Catalog)"
         }
-        return
+        return $true
     }
 
     $validItems = New-Object System.Collections.Generic.List[object]
     $modelIds = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object System.Collections.Generic.HashSet[string]
     foreach ($it in $Items) {
         if (-not $it.id) { continue }
         $id = ([string]$it.id).Trim()
+        if ([string]::IsNullOrEmpty($id) -or -not $seen.Add($id)) { continue }
         if (-not (Test-ClaudeModel $id)) { continue }
         if (Test-MediaModel $id $it) { continue }
         if (-not (Test-SupportsEndpoint $it "/v1/messages")) { continue }
@@ -596,7 +867,9 @@ function Invoke-ConfigureClaude([string]$ActionName, [string]$Key, $Items, [stri
         Write-Warning "ANTHROPIC_API_KEY is set and may conflict with NormaHub ANTHROPIC_AUTH_TOKEN."
     }
 
-    $effectiveKey = if ($Key) { $Key } else { [string]$settings.env["ANTHROPIC_AUTH_TOKEN"] }
+    $rawAuth = $settings.env["ANTHROPIC_AUTH_TOKEN"]
+    $existingAuth = if ($rawAuth -is [string]) { $rawAuth.Trim() } else { "" }
+    $effectiveKey = if ($Key) { $Key } else { $existingAuth }
     if ([string]::IsNullOrWhiteSpace($effectiveKey)) {
         throw "No existing Claude ANTHROPIC_AUTH_TOKEN found; run install with an API key."
     }
@@ -637,42 +910,61 @@ function Invoke-ConfigureClaude([string]$ActionName, [string]$Key, $Items, [stri
     }
     Write-Host "Configured $($modelIds.Count) NormaHub Claude model(s) in $($paths.Settings)"
     Write-Host "Default model: $defaultModel"
+    return $true
 }
 
-function Invoke-ConfigureCodex([string]$ActionName, [string]$Key, $Items, [string]$RequestedModel, [bool]$UseInline) {
+function Invoke-ConfigureCodex([string]$ActionName, [string]$Key, $Items, [string]$RequestedModel, [bool]$UseInline, [bool]$AllowMissingBackup = $false) {
     $paths = $CodexPaths
     if ($ActionName -eq "restore") {
         $restored = Restore-LatestBackup $paths.BackupDir @{ "config.toml" = $paths.Config }
-        if ($restored.Count -eq 0) { throw "No Codex backups found in $($paths.BackupDir)" }
+        if ($restored.Count -eq 0) {
+            if ($AllowMissingBackup) { return $false }
+            throw "No Codex backups found in $($paths.BackupDir)"
+        }
         foreach ($r in $restored) { Write-Host "Restored Codex config: $r" }
-        return
+        return $true
     }
     if ($ActionName -eq "uninstall") {
-        if (Test-Path -LiteralPath $paths.Config) {
-            $raw = [IO.File]::ReadAllText($paths.Config, (New-Object System.Text.UTF8Encoding($false)))
-            $cleaned = (Remove-NormaHubCodexToml $raw).Trim()
+        $resolvedCfg = Resolve-SafePath $paths.Config
+        if (Test-Path -LiteralPath $resolvedCfg) {
+            $raw = [IO.File]::ReadAllText($resolvedCfg, [System.Text.Encoding]::UTF8)
+            $prov = Get-CodexRootProvider $raw
+            $stripRoot = ($prov -eq "" -or $prov -eq "normahub")
+            $cleaned = (Remove-NormaHubCodexToml $raw $stripRoot).Trim()
             $finalText = if ($cleaned) { $cleaned + "`r`n" } else { "" }
-            Write-WithBackup $paths.Config $finalText $paths.BackupDir "config.toml" | Out-Null
-            Write-Host "Removed NormaHub Codex configuration from $($paths.Config)"
+            if ($finalText -ne $raw) {
+                Write-WithBackup $paths.Config $finalText $paths.BackupDir "config.toml" -IsUninstall | Out-Null
+                Write-Host "Removed NormaHub Codex configuration from $($paths.Config)"
+            }
         }
         if (Test-Path -LiteralPath $paths.Catalog) {
             Remove-Item -LiteralPath $paths.Catalog -Force
             Write-Host "Removed $($paths.Catalog)"
         }
-        return
+        return $true
     }
 
     $catalog = New-Object System.Collections.Generic.List[object]
     $validItems = New-Object System.Collections.Generic.List[object]
+    $seen = New-Object System.Collections.Generic.HashSet[string]
     $priority = 0
     foreach ($it in $Items) {
         if (-not $it.id) { continue }
         $id = ([string]$it.id).Trim()
+        if ([string]::IsNullOrEmpty($id) -or -not $seen.Add($id)) { continue }
         if ((Test-ClaudeModel $id) -or (Test-MediaModel $id $it)) { continue }
         if (-not (Test-SupportsEndpoint $it "/v1/responses")) { continue }
         $priority++
-        $context = if ($it.context_window -is [ValueType] -and $it.context_window -gt 0) { [long]$it.context_window } else { $null }
+        $context = if ($it.context_window -is [ValueType] -and $it.context_window -isnot [bool] -and $it.context_window -gt 0) { [long]$it.context_window } else { $null }
         $modalities = if ($it.capabilities -and $it.capabilities.vision -eq $true) { @("text", "image") } else { @("text") }
+        $supVerb = $false
+        if ($it.capabilities) {
+            if ($it.capabilities.PSObject.Properties["verbosity"]) {
+                $supVerb = [bool]$it.capabilities.verbosity
+            } else {
+                $supVerb = $true
+            }
+        }
         $entry = [ordered]@{
             slug = $id
             display_name = $id
@@ -690,7 +982,7 @@ function Invoke-ConfigureCodex([string]$ActionName, [string]$Key, $Items, [strin
             availability_nux = $null
             upgrade = $null
             base_instructions = "You are Codex, a coding agent. Work with the user in the current workspace to complete software engineering tasks."
-            support_verbosity = $true
+            support_verbosity = $supVerb
             default_verbosity = $null
             apply_patch_tool_type = "freeform"
             truncation_policy = [ordered]@{ mode = "tokens"; limit = 10000 }
@@ -715,18 +1007,16 @@ function Invoke-ConfigureCodex([string]$ActionName, [string]$Key, $Items, [strin
     }
 
     New-Item -ItemType Directory -Force -Path $paths.Dir | Out-Null
-    $catalogAbs = [IO.Path]::GetFullPath($paths.Catalog)
+    $catalogAbs = Resolve-SafePath $paths.Catalog
     Write-AtomicText -Path $paths.Catalog -Text (([ordered]@{ models = $catalog.ToArray() } | ConvertTo-Json -Depth 10) + "`n") -ProtectAcl
 
-    $existing = if (Test-Path -LiteralPath $paths.Config) {
-        [IO.File]::ReadAllText($paths.Config, (New-Object System.Text.UTF8Encoding($false)))
+    $resolvedCfg = Resolve-SafePath $paths.Config
+    $existing = if (Test-Path -LiteralPath $resolvedCfg) {
+        [IO.File]::ReadAllText($resolvedCfg, [System.Text.Encoding]::UTF8)
     } else { "" }
 
-    $preservedBearer = ""
-    if ($existing -match '(?m)^\s*experimental_bearer_token\s*=\s*"([^"\\]*(?:\\.[^"\\]*)*)"') {
-        $preservedBearer = $matches[1]
-    }
-    $stripped = (Remove-NormaHubCodexToml $existing).Trim()
+    $preservedBearer = Get-CodexNormaHubBearer $existing
+    $stripped = (Remove-NormaHubCodexToml $existing $true).Trim()
     $inlineMode = $UseInline -or ($ActionName -eq "sync-models" -and $preservedBearer -and -not $Key)
     $effectiveBearer = if ($Key) { $Key } else { $preservedBearer }
     $authLine = if ($inlineMode -and $effectiveBearer) {
@@ -755,47 +1045,56 @@ function Invoke-ConfigureCodex([string]$ActionName, [string]$Key, $Items, [strin
     if (-not $inlineMode) {
         Write-Host 'Codex auth uses env var: setx NORMAHUB_API_KEY "<your-key>"'
     }
+    return $true
 }
 
-function Invoke-ConfigureOpenCode([string]$ActionName, [string]$Key, $Items, [string]$RequestedModel, [bool]$UseInline) {
+function Invoke-ConfigureOpenCode([string]$ActionName, [string]$Key, $Items, [string]$RequestedModel, [bool]$UseInline, [bool]$AllowMissingBackup = $false) {
     $paths = $OpenCodePaths
     if ($ActionName -eq "restore") {
-        $restored = Restore-LatestBackup $paths.BackupDir @{ $paths.ConfigName = $paths.Config }
-        if ($restored.Count -eq 0) { throw "No OpenCode backups found in $($paths.BackupDir)" }
+        $restored = Restore-LatestBackup $paths.BackupDir @{ "opencode.json" = (Join-Path $paths.Dir "opencode.json"); "opencode.jsonc" = (Join-Path $paths.Dir "opencode.jsonc") }
+        if ($restored.Count -eq 0) {
+            if ($AllowMissingBackup) { return $false }
+            throw "No OpenCode backups found in $($paths.BackupDir)"
+        }
         foreach ($r in $restored) { Write-Host "Restored OpenCode config: $r" }
-        return
+        return $true
     }
     if ($ActionName -eq "uninstall") {
         if (Test-Path -LiteralPath $paths.Config) {
             $cfg = Load-JsonObject $paths.Config -AllowJsonc
+            $changed = $false
             if ($cfg.ContainsKey("provider") -and $cfg.provider -is [hashtable]) {
-                $cfg.provider.Remove("normahub")
-                $cfg.provider.Remove("normahub-anthropic")
-                if ($cfg.provider.Count -eq 0) { $cfg.Remove("provider") }
+                if ($cfg.provider.ContainsKey("normahub")) { $cfg.provider.Remove("normahub"); $changed = $true }
+                if ($cfg.provider.ContainsKey("normahub-anthropic")) { $cfg.provider.Remove("normahub-anthropic"); $changed = $true }
+                if ($cfg.provider.Count -eq 0 -and $changed) { $cfg.Remove("provider") }
             }
             if ($cfg.ContainsKey("model")) {
                 $m = [string]$cfg.model
-                if ($m.StartsWith("normahub/") -or $m.StartsWith("normahub-anthropic/")) { $cfg.Remove("model") }
+                if ($m.StartsWith("normahub/") -or $m.StartsWith("normahub-anthropic/")) { $cfg.Remove("model"); $changed = $true }
             }
-            Write-WithBackup $paths.Config (($cfg | ConvertTo-Json -Depth 20) + "`n") $paths.BackupDir $paths.ConfigName | Out-Null
-            Write-Host "Removed NormaHub OpenCode configuration from $($paths.Config)"
+            if ($changed) {
+                Write-WithBackup $paths.Config (($cfg | ConvertTo-Json -Depth 20) + "`n") $paths.BackupDir $paths.ConfigName -IsUninstall | Out-Null
+                Write-Host "Removed NormaHub OpenCode configuration from $($paths.Config)"
+            }
         }
-        return
+        return $true
     }
 
     $openaiModels = [ordered]@{}
     $anthropicModels = [ordered]@{}
     $openaiItems = New-Object System.Collections.Generic.List[object]
     $anthropicItems = New-Object System.Collections.Generic.List[object]
+    $seen = New-Object System.Collections.Generic.HashSet[string]
 
     foreach ($it in $Items) {
         if (-not $it.id) { continue }
         $id = ([string]$it.id).Trim()
-        if (Test-MediaModel $id $it) { continue }
-        $context = if ($it.context_window -is [ValueType] -and $it.context_window -gt 0) { [long]$it.context_window } else { 128000 }
-        $output = if ($it.max_output_tokens -is [ValueType] -and $it.max_output_tokens -gt 0) { [long]$it.max_output_tokens }
-            elseif ($it.output_tokens -is [ValueType] -and $it.output_tokens -gt 0) { [long]$it.output_tokens }
-            elseif ($it.limits -and $it.limits.output -is [ValueType] -and $it.limits.output -gt 0) { [long]$it.limits.output }
+        if ([string]::IsNullOrEmpty($id) -or -not $seen.Add($id)) { continue }
+        if ((Test-MediaModel $id $it) -or -not (Test-TextChatModel $it)) { continue }
+        $context = if ($it.context_window -is [ValueType] -and $it.context_window -isnot [bool] -and $it.context_window -gt 0) { [long]$it.context_window } else { 128000 }
+        $output = if ($it.max_output_tokens -is [ValueType] -and $it.max_output_tokens -isnot [bool] -and $it.max_output_tokens -gt 0) { [long]$it.max_output_tokens }
+            elseif ($it.output_tokens -is [ValueType] -and $it.output_tokens -isnot [bool] -and $it.output_tokens -gt 0) { [long]$it.output_tokens }
+            elseif ($it.limits -and $it.limits.output -is [ValueType] -and $it.limits.output -isnot [bool] -and $it.limits.output -gt 0) { [long]$it.limits.output }
             else { 65536 }
         $inMod = if ($it.capabilities -and $it.capabilities.vision -eq $true) { @("text", "image") } else { @("text") }
         $entry = [ordered]@{
@@ -819,8 +1118,14 @@ function Invoke-ConfigureOpenCode([string]$ActionName, [string]$Key, $Items, [st
     if (-not $config.ContainsKey("provider") -or $config.provider -isnot [hashtable]) { $config.provider = @{} }
 
     $existingKey = ""
-    if ($config.provider.ContainsKey("normahub") -and $config.provider.normahub -is [hashtable] -and $config.provider.normahub.options -is [hashtable]) {
-        $existingKey = [string]$config.provider.normahub.options["apiKey"]
+    foreach ($pname in @("normahub", "normahub-anthropic")) {
+        if ($config.provider.ContainsKey($pname) -and $config.provider[$pname] -is [hashtable] -and $config.provider[$pname].options -is [hashtable]) {
+            $rawK = $config.provider[$pname].options["apiKey"]
+            if ($rawK -is [string] -and -not [string]::IsNullOrWhiteSpace($rawK)) {
+                $existingKey = $rawK.Trim()
+                break
+            }
+        }
     }
     $envPlaceholder = "{env:NORMAHUB_API_KEY}"
     $inlineMode = $UseInline -or ($ActionName -eq "sync-models" -and $existingKey -and $existingKey -ne $envPlaceholder -and -not $Key)
@@ -883,6 +1188,7 @@ function Invoke-ConfigureOpenCode([string]$ActionName, [string]$Key, $Items, [st
     if (-not $inlineMode) {
         Write-Host 'OpenCode auth uses env var: setx NORMAHUB_API_KEY "<your-key>"'
     }
+    return $true
 }
 
 $ApiKey = ""
@@ -908,11 +1214,16 @@ if ($Action -eq "install" -or $Action -eq "sync-models") {
 }
 
 $Targets = if ($SelectedTool -eq "all") { @("claude", "codex", "opencode") } else { @($SelectedTool) }
+$AllowMissing = ($Targets.Count -gt 1)
+$RestoredAny = $false
 try {
     foreach ($t in $Targets) {
-        if ($t -eq "claude") { Invoke-ConfigureClaude $Action $ApiKey $CatalogItems $Model }
-        elseif ($t -eq "codex") { Invoke-ConfigureCodex $Action $ApiKey $CatalogItems $Model ([bool]$InlineKey) }
-        elseif ($t -eq "opencode") { Invoke-ConfigureOpenCode $Action $ApiKey $CatalogItems $Model ([bool]$InlineKey) }
+        if ($t -eq "claude") { $RestoredAny = (Invoke-ConfigureClaude $Action $ApiKey $CatalogItems $Model $AllowMissing) -or $RestoredAny }
+        elseif ($t -eq "codex") { $RestoredAny = (Invoke-ConfigureCodex $Action $ApiKey $CatalogItems $Model ([bool]$InlineKey) $AllowMissing) -or $RestoredAny }
+        elseif ($t -eq "opencode") { $RestoredAny = (Invoke-ConfigureOpenCode $Action $ApiKey $CatalogItems $Model ([bool]$InlineKey) $AllowMissing) -or $RestoredAny }
+    }
+    if ($Action -eq "restore" -and -not $RestoredAny) {
+        throw "No backups found to restore."
     }
 } finally {
     $ApiKey = $null
