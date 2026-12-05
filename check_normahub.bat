@@ -1,6 +1,7 @@
 @echo off
 setlocal
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$s = Get-Content -Raw -LiteralPath '%~f0'; $m = '# NORMAHUB POWERSHELL PAYLOAD'; Invoke-Expression ($s.Substring($s.LastIndexOf($m) + $m.Length))" -args "%~1"
+set "NORMAHUB_SCRIPT=%~f0"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$s = Get-Content -Raw -LiteralPath $env:NORMAHUB_SCRIPT; $m = '# NORMAHUB POWERSHELL PAYLOAD'; Invoke-Expression ($s.Substring($s.LastIndexOf($m) + $m.Length))" -args "%~1"
 set "CODE=%ERRORLEVEL%"
 exit /b %CODE%
 # NORMAHUB POWERSHELL PAYLOAD

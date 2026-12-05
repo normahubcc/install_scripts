@@ -1,0 +1,38 @@
+name: Shell CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  shell:
+    name: Shell scripts and safety tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck
+          shellcheck --version
+
+      - name: Syntax check (bash -n and sh -n)
+        run: |
+          set -eu
+          for file in *.sh tests/run.sh tests/bin/curl; do
+            echo "checking $file"
+            bash -n "$file"
+            sh -n "$file"
+          done
+
+      - name: ShellCheck
+        run: shellcheck --severity=style -s sh *.sh tests/run.sh tests/bin/curl
+
+      - name: Offline safety tests
+        run: sh tests/run.sh

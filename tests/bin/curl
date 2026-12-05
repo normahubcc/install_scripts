@@ -1,0 +1,84 @@
+#!/bin/sh
+# Offline stand-in for curl used by tests/run.sh.
+#
+# Modes (CURL_MODE):
+#   ok    - succeeds, writes tests/fixtures/catalog.json to -o <file>
+#   old   - behaves like curl < 7.71: rejects --retry-all-errors
+#   fail  - transfer error (exit 7) but still prints the -w template, like curl
+#
+# Every invocation is appended to $CURL_LOG so tests can prove which arguments
+# (and therefore which secrets) were visible on the command line.
+set -eu
+
+LOG=${CURL_LOG:-/dev/null}
+MODE=${CURL_MODE:-ok}
+FIXTURE=${CURL_FIXTURE:?CURL_FIXTURE must point at the catalog fixture}
+
+printf 'ARGV: %s\n' "$*" >>"$LOG"
+
+out=""
+fmt=""
+read_stdin_config=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o)
+      out=$2
+      shift 2
+      ;;
+    -w)
+      fmt=$2
+      shift 2
+      ;;
+    --config)
+      if [ "$2" = "-" ]; then
+        read_stdin_config=1
+      fi
+      shift 2
+      ;;
+    --retry|--connect-timeout|--max-time|--proto|--proto-redir)
+      shift 2
+      ;;
+    --retry-all-errors)
+      if [ "$MODE" = old ]; then
+        printf '%s\n' "curl: option --retry-all-errors: is unknown" >&2
+        exit 2
+      fi
+      shift
+      ;;
+    --version)
+      printf '%s\n' "curl 8.5.0 (test double)"
+      exit 0
+      ;;
+    --*) shift ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+if [ "$read_stdin_config" -eq 1 ]; then
+  # Never send it, but record it so tests can prove the header came via stdin.
+  header=$(cat)
+  printf 'STDIN: %s\n' "$header" >>"$LOG"
+fi
+
+if [ "$MODE" = fail ]; then
+  case $fmt in
+    *'|'*) printf '%s' '0.000|0.000|0.000|0.000|000' ;;
+    *) printf '%s' '000' ;;
+  esac
+  exit 7
+fi
+
+if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
+  cp "$FIXTURE" "$out"
+fi
+
+if [ -n "$fmt" ]; then
+  case $fmt in
+    *'|'*) printf '%s' '0.010|0.020|0.040|0.050|200' ;;
+    *) printf '%s' '200' ;;
+  esac
+fi
+
+exit 0

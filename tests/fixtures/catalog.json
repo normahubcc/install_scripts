@@ -1,0 +1,9 @@
+{
+  "models": [
+    {"id": "gpt-5.1", "context_window": 400000, "pricing": {"image_price": 0}},
+    {"id": "claude-opus-4-6", "endpoints": ["chat"], "context_window": 200000},
+    {"id": "claude-sonnet-4-6"},
+    {"id": "claude-image-1", "endpoints": ["images"]},
+    {"id": "qwen3-coder", "pricing": {"image_price": "0.01"}}
+  ]
+}
