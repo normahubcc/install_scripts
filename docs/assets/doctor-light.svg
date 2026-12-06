@@ -42,5 +42,5 @@
 
   <line x1="28" y1="229" x2="932" y2="229" stroke="#E4E4EA" stroke-width="1"/>
   <text x="28" y="253" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#15803D">PASS</text>
-  <text x="76" y="253" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#18181B">0 warning(s) · Connection to NormaHub is healthy.</text>
+  <text x="76" y="253" font-family="ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#18181B">0 warning(s) · Connection to Norma is healthy.</text>
 </svg>
