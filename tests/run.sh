@@ -438,16 +438,63 @@ script, home, path = sys.argv[1], sys.argv[2], sys.argv[3]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("sh", ["sh", script], dict(os.environ, HOME=home, PATH=path))
-time.sleep(0.8)
-os.kill(pid, signal.SIGINT)
-time.sleep(0.4)
+
+captured = bytearray()
+deadline = time.monotonic() + 3.0
+while time.monotonic() < deadline and b"API key:" not in captured:
+    if select.select([fd], [], [], 0.1)[0]:
+        try:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            captured.extend(chunk)
+        except OSError:
+            break
+
+time.sleep(0.15)
 try:
-    while select.select([fd], [], [], 0.2)[0]:
-        os.read(fd, 4096)
+    os.write(fd, b"\x03")
 except OSError:
     pass
-echo_restored = bool(termios.tcgetattr(fd)[3] & termios.ECHO)
-_, status = os.waitpid(pid, 0)
+try:
+    os.killpg(pid, signal.SIGINT)
+except ProcessLookupError:
+    pass
+
+echo_restored = False
+status = None
+wait_deadline = time.monotonic() + 5.0
+while time.monotonic() < wait_deadline:
+    try:
+        echo_restored = bool(termios.tcgetattr(fd)[3] & termios.ECHO)
+    except termios.error:
+        pass
+    try:
+        while select.select([fd], [], [], 0.02)[0]:
+            if not os.read(fd, 4096):
+                break
+    except OSError:
+        pass
+    waited_pid, st = os.waitpid(pid, os.WNOHANG)
+    if waited_pid == pid:
+        status = st
+        break
+    time.sleep(0.05)
+
+if status is None:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    os.waitpid(pid, 0)
+    os.close(fd)
+    sys.exit(1)
+
+try:
+    echo_restored = bool(termios.tcgetattr(fd)[3] & termios.ECHO)
+except termios.error:
+    pass
+os.close(fd)
 exit_code = os.waitstatus_to_exitcode(status)
 sys.exit(0 if (echo_restored and exit_code == 130) else 1)
 PY

@@ -298,19 +298,63 @@ main() {
     require_cmd curl
   fi
 
+  read_secret_tty() {
+    _nh_src=${1:-/dev/tty}
+    _nh_tty_rc=0
+    NORMAHUB_KEY=$(
+      python3 -c '
+import os, sys, termios
+src = sys.argv[1]
+close_fd = False
+fd = 0
+if src != "-":
+    fd = os.open(src, os.O_RDWR)
+    close_fd = True
+old_attrs = None
+try:
+    try:
+        old_attrs = termios.tcgetattr(fd)
+        new_attrs = termios.tcgetattr(fd)
+        new_attrs[3] &= ~termios.ECHO
+        termios.tcsetattr(fd, termios.TCSADRAIN, new_attrs)
+    except termios.error:
+        old_attrs = None
+    os.write(2, b"NormaHub API key: ")
+    buf = bytearray()
+    got_nl = False
+    while True:
+        ch = os.read(fd, 1)
+        if not ch:
+            break
+        if ch in (b"\n", b"\r"):
+            got_nl = True
+            break
+        buf.extend(ch)
+    os.write(2, b"\n")
+    if not got_nl and not buf:
+        sys.exit(1)
+    sys.stdout.write(buf.decode("utf-8", errors="surrogateescape"))
+except KeyboardInterrupt:
+    os.write(2, b"\n")
+    sys.exit(130)
+finally:
+    if old_attrs is not None:
+        try:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+        except termios.error:
+            pass
+    if close_fd:
+        os.close(fd)
+' "$_nh_src"
+    ) || _nh_tty_rc=$?
+    if [ "$_nh_tty_rc" -eq 130 ]; then
+      exit 130
+    fi
+    return "$_nh_tty_rc"
+  }
+
   read_key_from_tty() {
-    printf 'NormaHub API key: ' >&2
-    if stty -echo </dev/tty 2>/dev/null; then
-      ECHO_DISABLED=1
-    fi
-    if ! IFS= read -r NORMAHUB_KEY </dev/tty; then
-      restore_tty
-      printf '\n' >&2
-      return 1
-    fi
-    restore_tty
-    printf '\n' >&2
-    return 0
+    read_secret_tty /dev/tty
   }
 
   PROMPTED_FROM_TTY=0
@@ -336,18 +380,10 @@ main() {
     elif [ -n "${NORMAHUB_API_KEY:-}" ]; then
       NORMAHUB_KEY=$NORMAHUB_API_KEY
     elif [ -t 0 ]; then
-      printf 'NormaHub API key: ' >&2
-      if stty -echo 2>/dev/null; then
-        ECHO_DISABLED=1
-      fi
-      if ! IFS= read -r NORMAHUB_KEY; then
-        restore_tty
-        printf '\n' >&2
+      if ! read_secret_tty -; then
         printf '%s\n' "Error: could not read the API key from terminal." >&2
         exit 1
       fi
-      restore_tty
-      printf '\n' >&2
       PROMPTED_FROM_TTY=1
     else
       # Supports piped key input (echo "$KEY" / printf '%s') AND
