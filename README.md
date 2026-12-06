@@ -209,6 +209,22 @@ check_normahub.bat               # Windows (-Json / -Help)
 
 ---
 
+## Закреплённый релиз и проверка SHA-256
+
+Для воспроизводимой установки без отслеживания `master` используйте тег
+[`v1.0.0`](https://github.com/normahubcc/install_scripts/releases/tag/v1.0.0)
+и сверяйте контрольные суммы скриптов перед запуском:
+
+```bash
+TAG=v1.0.0
+curl -fsSLO "https://github.com/normahubcc/install_scripts/releases/download/${TAG}/SHA256SUMS"
+curl -fsSLO "https://raw.githubusercontent.com/normahubcc/install_scripts/${TAG}/install.sh"
+grep "install.sh" SHA256SUMS | sha256sum -c -
+sh install.sh
+```
+
+---
+
 ## Разработка и проверки
 
 ```bash
