@@ -32,6 +32,7 @@ export PATH="$WORK/bin:$PATH"
 export TMPDIR="$WORK/tmp"
 export CURL_FIXTURE="$FIXTURE"
 export CURL_MODE=ok
+unset XDG_CONFIG_HOME OPENCODE_CONFIG_DIR CODEX_HOME CLAUDE_CONFIG_DIR CONTINUE_GLOBAL_DIR
 export CURL_LOG="$WORK/curl.log"
 export NORMAHUB_NO_TTY=1
 export PYTHONDONTWRITEBYTECODE=1
@@ -76,7 +77,11 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 }
 
 toml_ok() {
-  python3 -c 'import sys, tomllib
+  python3 -c 'import sys
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 with open(sys.argv[1], "rb") as handle:
     tomllib.load(handle)' "$1"
 }
@@ -184,23 +189,23 @@ done
 # API key verification failures + --skip-verify + captive portal HTML
 case_home "verify-401"
 rc=0
-CURL_MODE=401 run_install install_claude.sh || rc=$?
+(CURL_MODE=401 run_install install_claude.sh) || rc=$?
 check "install_claude.sh fails cleanly on 401 invalid API key" test "$rc" -ne 0
 check "install_claude.sh writes no settings.json after 401" test ! -e "$CASE_HOME/.claude/settings.json"
 
 case_home "verify-402"
 rc=0
-CURL_MODE=402 run_install install_claude.sh || rc=$?
+(CURL_MODE=402 run_install install_claude.sh) || rc=$?
 check "install_claude.sh fails cleanly on 402 depleted balance" test "$rc" -ne 0
 
 case_home "skip-verify"
 rc=0
-CURL_MODE=401 run_install install_claude.sh --skip-verify || rc=$?
+(CURL_MODE=401 run_install install_claude.sh --skip-verify) || rc=$?
 check "install_claude.sh --skip-verify skips live auth check" test "$rc" -eq 0
 
 case_home "captive-html"
 rc=0
-CURL_MODE=html run_install install_claude.sh --skip-verify || rc=$?
+(CURL_MODE=html run_install install_claude.sh --skip-verify) || rc=$?
 check "installer rejects captive-portal HTML payload cleanly" test "$rc" -ne 0
 check "installer captive-portal rejection mentions HTML" grep -qi 'HTML' "$ERR"
 
@@ -269,7 +274,11 @@ check "codex: config.toml is valid TOML and mode 600" sh -c "
 "
 check "codex: valid TOML parse" toml_ok "$CASE_HOME/.codex/config.toml"
 check "codex: uses env_key by default, ranks gpt-6.2-sol, preserves multiline & subtables" python3 - "$CASE_HOME" <<'PY'
-import json, sys, tomllib
+import json, sys
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 from pathlib import Path
 home = Path(sys.argv[1])
 cfg_text = (home / ".codex/config.toml").read_text()
@@ -297,7 +306,11 @@ case_home "codex-inline"
 rc=0
 run_install install_codex.sh --inline-key || rc=$?
 check "codex --inline-key stores experimental_bearer_token safely" python3 - "$CASE_HOME" <<'PY'
-import sys, tomllib
+import sys
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 from pathlib import Path
 cfg = tomllib.loads((Path(sys.argv[1]) / ".codex/config.toml").read_text())
 assert cfg["model_providers"]["normahub"]["experimental_bearer_token"] == "nr_hub_test_key_123"
@@ -580,7 +593,7 @@ assert d["errors"] == 0
 PY
 
 rc=0
-CURL_MODE=video_only run_install install_claude.sh --skip-verify || rc=$?
+(CURL_MODE=video_only run_install install_claude.sh --skip-verify) || rc=$?
 check "install_claude.sh rejects video-only catalog cleanly" test "$rc" -ne 0
 
 rc=0

@@ -18,6 +18,14 @@ import build  # noqa: E402
 import configure  # noqa: E402
 
 
+def _loads_toml(text: str) -> dict[str, object]:
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib  # type: ignore[import-not-found,no-redef]
+    return tomllib.loads(text)
+
+
 class TestConfigureUnit(unittest.TestCase):
     def test_jsonc_stripper_handles_comments_urls_and_trailing_commas(self) -> None:
         raw = """
@@ -92,9 +100,7 @@ class TestConfigureUnit(unittest.TestCase):
                     requested_model="",
                     inline_key=True,
                 )
-                import tomllib
-
-                parsed = tomllib.loads((Path(tmp) / "config.toml").read_text())
+                parsed = _loads_toml((Path(tmp) / "config.toml").read_text())
                 self.assertEqual(
                     parsed["model_providers"]["normahub"]["experimental_bearer_token"],
                     special_key,
@@ -233,17 +239,15 @@ class TestConfigureUnit(unittest.TestCase):
                 configure.configure_codex("install", special_key, catalog, "", True)
                 configure.configure_codex("sync-models", "", catalog, "", False)
                 configure.configure_codex("sync-models", "", catalog, "", False)
-                import tomllib
-
                 cfg_text = (Path(tmp) / "config.toml").read_text(encoding="utf-8")
-                parsed = tomllib.loads(cfg_text)
+                parsed = _loads_toml(cfg_text)
                 self.assertEqual(parsed["model_providers"]["normahub"]["experimental_bearer_token"], special_key)
                 self.assertEqual(parsed["model_providers"]["other"]["experimental_bearer_token"], "OTHER_SECRET")
 
                 # Re-install with env_key; sync-models must NOT steal [model_providers.other] token.
                 configure.configure_codex("install", "nr_hub_env", catalog, "", False)
                 configure.configure_codex("sync-models", "", catalog, "", False)
-                parsed2 = tomllib.loads((Path(tmp) / "config.toml").read_text(encoding="utf-8"))
+                parsed2 = _loads_toml((Path(tmp) / "config.toml").read_text(encoding="utf-8"))
                 self.assertEqual(parsed2["model_providers"]["normahub"]["env_key"], "NORMAHUB_API_KEY")
                 self.assertNotIn("experimental_bearer_token", parsed2["model_providers"]["normahub"])
             finally:
@@ -280,9 +284,7 @@ class TestConfigureUnit(unittest.TestCase):
         configure.validate_toml_basic(torture)
         cleaned = configure._strip_normahub_codex_toml(torture)
         configure.validate_toml_basic(cleaned)
-        import tomllib
-
-        parsed = tomllib.loads(cleaned)
+        parsed = _loads_toml(cleaned)
         self.assertEqual(parsed["items"][0], "model=gpt-4")
         self.assertIn("KeepOther", parsed["model_providers"]["other"]["name"])
         self.assertNotIn("normahub", parsed["model_providers"])
