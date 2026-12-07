@@ -238,3 +238,10 @@ sh tests/run.sh && bash tests/run.sh && busybox sh tests/run.sh
 ```
 
 [Лицензия MIT](LICENSE) · [Документация Norma](https://normahub.cc/docs)
+
+---
+
+## Другие open-source инструменты Norma
+
+- **[mcpsheriff](https://github.com/normahubcc/mcpsheriff)** — офлайн-аудитор безопасности MCP-серверов, IDE-конфигов (`Claude Code`, `Cursor`, `Zed`, `Cline`, `Windsurf`), скиллов и хуков (`pip install mcpsheriff && mcpsheriff scan`).
+- **[1C Copilot](https://github.com/normahubcc/1c-bsl-ai-copilot)** — 18 локальных офлайн MCP-инструментов и AI-помощник для 1С:Предприятие / BSL / 1C:EDT с клиентским DLP (`npx -y @normahub/1c-copilot-mcp@2.0.0`).
